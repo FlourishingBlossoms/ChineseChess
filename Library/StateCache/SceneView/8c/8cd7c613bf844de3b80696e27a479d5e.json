@@ -1,3 +1,1 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:12ef7bd5dd8f1fe2155068bf2b15c4fd7a74c55b80ef6a5dfb4fd5a2d385b8ac
-size 496
+﻿{"cameraMode":{"drawMode":0,"name":"Shaded","section":"Shading Mode"},"sceneLighting":false,"audioPlay":false,"sceneViewState":{"m_AlwaysRefresh":false,"showFog":true,"showSkybox":false,"showFlares":true,"showImageEffects":true,"showParticleSystems":true,"showVisualEffectGraphs":true,"m_FxEnabled":true},"in2DMode":true,"pivot":{"x":1.2193604707717896,"y":0.38678067922592165,"z":-0.06167016923427582},"rotation":{"x":0.0,"y":0.0,"z":0.0,"w":1.0},"size":6.916182994842529,"orthographic":true}

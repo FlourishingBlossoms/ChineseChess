@@ -1,3 +1,5 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:35e9b1d0c72da34a7876a061eb7d213f420f668abdabd26aa61039648bd0eb5b
-size 112
+sceneSetups:
+- path: "Assets/Scenes/\u5F00\u59CB\u754C\u9762.unity"
+  isLoaded: 1
+  isActive: 1
+  isSubScene: 0
