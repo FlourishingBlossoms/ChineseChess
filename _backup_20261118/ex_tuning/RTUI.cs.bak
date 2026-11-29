@@ -1,0 +1,298 @@
+/* ════════════════════════════════════════════════════════════════════
+ *  RTUI.cs — EX 模式运行时 UI（单机 MVP）
+ *
+ *  全部 UI 在运行时用代码生成（Canvas + TMP），不需要在场景里拖任何控件：
+ *  - 军饷条（红/黑）、阶段与倒计时、中央横幅、底部操作按钮
+ *  - 开局难度选择面板（Easy/Normal/Hard/Lunatic）
+ *  - 结算面板（胜负 + 再来一局/返回主界面）
+ *  字体用 LiberationSans SDF（含中文 fallback，见 TMP fallback 配置）。
+ * ════════════════════════════════════════════════════════════════════ */
+using System;
+using UnityEngine;
+using UnityEngine.UI;
+using TMPro;
+using UnityEngine.EventSystems;
+
+public class RTUI
+{
+    private GameObject canvasGo;
+    private TMP_FontAsset font;
+
+    private TextMeshProUGUI redResText;
+    private TextMeshProUGUI blackResText;
+    private TextMeshProUGUI phaseText;
+    private TextMeshProUGUI bannerText;
+    private TextMeshProUGUI infoText;
+    private TextMeshProUGUI countdownText;
+
+    private GameObject difficultyPanel;
+    private GameObject resultPanel;
+    private TextMeshProUGUI resultTitle;
+
+    private Button redeployBtn;
+    private Button guardBtn;
+    private Button surrenderBtn;
+
+    private float bannerUntil;
+
+    public void Build()
+    {
+        EnsureEventSystem();
+        font = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
+        if (font == null) Debug.LogWarning("[RTUI] 未找到 LiberationSans SDF 字体，中文可能显示异常");
+
+        canvasGo = new GameObject("RTCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+        var canvas = canvasGo.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 100;
+        var scaler = canvasGo.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+        scaler.matchWidthOrHeight = 0.5f;
+
+        // ---------- 顶部信息 ----------
+        redResText = MakeText("红方军饷", new Vector2(30, -24), new Vector2(560, 44), 30,
+            TextAlignmentOptions.Left, Color.white, new Vector2(0, 1), new Vector2(0, 1));
+        blackResText = MakeText("黑方军饷", new Vector2(-30, -24), new Vector2(560, 44), 30,
+            TextAlignmentOptions.Right, new Color(0.85f, 0.85f, 0.9f), new Vector2(1, 1), new Vector2(1, 1));
+        phaseText = MakeText("阶段", new Vector2(0, -24), new Vector2(700, 44), 28,
+            TextAlignmentOptions.Center, new Color(1f, 0.9f, 0.55f), new Vector2(0.5f, 1), new Vector2(0.5f, 1));
+
+        // ---------- 中央横幅 / 倒计时 ----------
+        bannerText = MakeText("", new Vector2(0, 120), new Vector2(1400, 90), 52,
+            TextAlignmentOptions.Center, new Color(1f, 0.85f, 0.3f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f));
+        bannerText.gameObject.SetActive(false);
+        countdownText = MakeText("3", new Vector2(0, 0), new Vector2(600, 160), 110,
+            TextAlignmentOptions.Center, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f));
+        countdownText.gameObject.SetActive(false);
+
+        // ---------- 底部信息 / 警告 ----------
+        infoText = MakeText("", new Vector2(0, 90), new Vector2(1200, 44), 26,
+            TextAlignmentOptions.Center, new Color(1f, 0.6f, 0.4f), new Vector2(0.5f, 0), new Vector2(0.5f, 0));
+
+        // ---------- 底部按钮 ----------
+        redeployBtn = MakeButton("重新部署 (35)", new Vector2(30, 30), new Vector2(240, 56), 26, null);
+        guardBtn = MakeButton("生产卫 (40)", new Vector2(290, 30), new Vector2(220, 56), 26, null);
+        surrenderBtn = MakeButton("认输", new Vector2(-30, 30), new Vector2(160, 56), 26, null);
+
+        // ---------- 难度选择面板 ----------
+        difficultyPanel = MakePanel(new Color(0f, 0f, 0f, 0.85f));
+        MakeText("EX 模式 · 资源实时对战", new Vector2(0, 220), new Vector2(1200, 80), 48,
+            TextAlignmentOptions.Center, Color.white).transform.SetParent(difficultyPanel.transform, false);
+        MakeText("军饷随时间增长，走子消耗军饷并进入冷却；90 秒后可重新部署；\n吃掉将/帅获胜（仕/卫会护驾）。", new Vector2(0, 130), new Vector2(1400, 110), 26,
+            TextAlignmentOptions.Center, new Color(0.8f, 0.85f, 0.95f)).transform.SetParent(difficultyPanel.transform, false);
+        string[] names = { "简单", "普通", "困难", "疯狂" };
+        string[] ids = { "Easy", "Normal", "Hard", "Lunatic" };
+        for (int i = 0; i < 4; i++)
+        {
+            string id = ids[i];
+            Vector2 pos = new Vector2(-480 + i * 320, 0);
+            var b = MakeButton(names[i], pos, new Vector2(260, 90), 34, null);
+            b.transform.SetParent(difficultyPanel.transform, false);
+            b.GetComponent<RectTransform>().anchoredPosition = pos;
+        }
+        // 按钮回调在 ShowDifficultyPicker 里统一绑定
+
+        // ---------- 结算面板 ----------
+        resultPanel = MakePanel(new Color(0f, 0f, 0f, 0.88f));
+        resultTitle = MakeText("", new Vector2(0, 160), new Vector2(1400, 100), 64,
+            TextAlignmentOptions.Center, Color.white);
+        resultTitle.transform.SetParent(resultPanel.transform, false);
+        var again = MakeButton("再来一局", new Vector2(-220, -20), new Vector2(320, 80), 32, null);
+        var back = MakeButton("返回主界面", new Vector2(220, -20), new Vector2(320, 80), 32, null);
+        again.transform.SetParent(resultPanel.transform, false);
+        back.transform.SetParent(resultPanel.transform, false);
+        resultPanel.SetActive(false);
+    }
+
+    // ══════════════════ 对外接口 ══════════════════
+
+    public void ShowDifficultyPicker(bool show, Action<string> onPick)
+    {
+        difficultyPanel.SetActive(show);
+        if (!show) return;
+        string[] names = { "简单", "普通", "困难", "疯狂" };
+        string[] ids = { "Easy", "Normal", "Hard", "Lunatic" };
+        for (int i = 0; i < 4; i++)
+        {
+            string id = ids[i];
+            Transform t = difficultyPanel.transform.Find(names[i]);
+            var btn = t != null ? t.GetComponent<Button>() : null;
+            if (btn != null)
+            {
+                btn.onClick.RemoveAllListeners();
+                btn.onClick.AddListener(() =>
+                {
+                    AudioManager.PlaySfx("click");
+                    onPick?.Invoke(id);
+                });
+            }
+        }
+    }
+
+    /// <summary>winner: 1=红胜 2=黑胜 0=平局</summary>
+    public void ShowResult(int winner, string reason, Action onAgain, Action onBack)
+    {
+        resultTitle.text = winner == 1 ? "红方胜利！"
+                         : winner == 2 ? "黑方胜利！"
+                         : "平局";
+        resultTitle.color = winner == 1 ? new Color(1f, 0.75f, 0.4f)
+                          : winner == 2 ? new Color(0.7f, 0.85f, 1f)
+                          : Color.white;
+        resultPanel.SetActive(true);
+
+        var again = resultPanel.transform.Find("再来一局")?.GetComponent<Button>();
+        var back = resultPanel.transform.Find("返回主界面")?.GetComponent<Button>();
+        if (again != null)
+        {
+            again.onClick.RemoveAllListeners();
+            again.onClick.AddListener(() => { AudioManager.PlaySfx("click"); onAgain?.Invoke(); });
+        }
+        if (back != null)
+        {
+            back.onClick.RemoveAllListeners();
+            back.onClick.AddListener(() => { AudioManager.PlaySfx("click"); onBack?.Invoke(); });
+        }
+    }
+
+    public void SetActions(Action onRedeploy, Action onGuard, Action onSurrender)
+    {
+        if (redeployBtn != null) redeployBtn.onClick.AddListener(() => { AudioManager.PlaySfx("click"); onRedeploy?.Invoke(); });
+        if (guardBtn != null) guardBtn.onClick.AddListener(() => { AudioManager.PlaySfx("click"); onGuard?.Invoke(); });
+        if (surrenderBtn != null) surrenderBtn.onClick.AddListener(() => { AudioManager.PlaySfx("click"); onSurrender?.Invoke(); });
+    }
+
+    public void Banner(string text, float duration = 2f)
+    {
+        bannerText.text = text;
+        bannerText.gameObject.SetActive(true);
+        bannerUntil = Time.unscaledTime + duration;
+    }
+
+    public void ShowCountdown(string text)
+    {
+        countdownText.gameObject.SetActive(!string.IsNullOrEmpty(text));
+        countdownText.text = text;
+    }
+
+    public void Info(string text) => infoText.text = text;
+
+    public void SetGuardButtonActive(bool active)
+    {
+        if (guardBtn != null) guardBtn.gameObject.SetActive(active);
+        if (redeployBtn != null) redeployBtn.gameObject.SetActive(active);
+    }
+
+    public void SetSurrenderActive(bool active)
+    {
+        if (surrenderBtn != null) surrenderBtn.gameObject.SetActive(active);
+    }
+
+    public void Refresh(float redRes, float blackRes, float income, int phase, float timeToNext,
+                        bool redeployReady, bool guardReady, string infoOverride)
+    {
+        redResText.text = $"红方军饷  {redRes:F0}  (+{income:F1}/秒)";
+        blackResText.text = $"黑方军饷  {blackRes:F0}";
+
+        string phaseName = phase == 0 ? "开局"
+            : phase == 1 ? "常规（部署开放）"
+            : phase == 2 ? "加速资源（卫生产关闭）"
+            : phase == 3 ? "收紧（部署 CD 减缓）"
+            : "终局（部署禁止）";
+        string next = phase >= 4 ? "20 分钟结算" : $"{timeToNext:F0} 秒后进入下一阶段";
+        phaseText.text = $"【{phaseName}】{next}";
+
+        if (Time.unscaledTime > bannerUntil && bannerText.gameObject.activeSelf)
+            bannerText.gameObject.SetActive(false);
+
+        if (infoOverride != null) infoText.text = infoOverride;
+
+        if (redeployBtn != null)
+        {
+            var lbl = redeployBtn.GetComponentInChildren<TextMeshProUGUI>();
+            if (lbl != null)
+                lbl.text = redeployReady ? "重新部署 (35)" : "重新部署 (CD)";
+            redeployBtn.interactable = redeployReady;
+        }
+        if (guardBtn != null)
+        {
+            var lbl = guardBtn.GetComponentInChildren<TextMeshProUGUI>();
+            if (lbl != null)
+                lbl.text = guardReady ? "生产卫 (40)" : "生产卫 (CD)";
+            guardBtn.interactable = guardReady;
+        }
+    }
+
+    // ══════════════════ 控件工厂 ══════════════════
+
+    private TextMeshProUGUI MakeText(string content, Vector2 pos, Vector2 size, float fontSize,
+        TextAlignmentOptions align = TextAlignmentOptions.Center, Color? color = null,
+        Vector2? anchorMin = null, Vector2? anchorMax = null)
+    {
+        var go = new GameObject("RT_" + content, typeof(RectTransform), typeof(TextMeshProUGUI));
+        var rt = go.GetComponent<RectTransform>();
+        rt.SetParent(canvasGo.transform, false);
+        if (anchorMin.HasValue) rt.anchorMin = anchorMin.Value;
+        if (anchorMax.HasValue) rt.anchorMax = anchorMax.Value;
+        else { rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f); }
+        rt.anchoredPosition = pos;
+        rt.sizeDelta = size;
+        var tmp = go.GetComponent<TextMeshProUGUI>();
+        tmp.text = content;
+        tmp.fontSize = fontSize;
+        tmp.alignment = align;
+        tmp.color = color ?? Color.white;
+        tmp.font = font != null ? font : tmp.font;
+        tmp.raycastTarget = false;
+        return tmp;
+    }
+
+    private Button MakeButton(string label, Vector2 pos, Vector2 size, float fontSize, Action onClick)
+    {
+        var go = new GameObject(label, typeof(RectTransform), typeof(Image), typeof(Button));
+        var rt = go.GetComponent<RectTransform>();
+        rt.SetParent(canvasGo.transform, false);
+        rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = pos;
+        rt.sizeDelta = size;
+        var img = go.GetComponent<Image>();
+        img.color = new Color(0.18f, 0.22f, 0.3f, 0.95f);
+        var btn = go.GetComponent<Button>();
+
+        var tmp = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI))
+            .GetComponent<TextMeshProUGUI>();
+        tmp.rectTransform.SetParent(go.transform, false);
+        tmp.rectTransform.anchorMin = Vector2.zero;
+        tmp.rectTransform.anchorMax = Vector2.one;
+        tmp.rectTransform.sizeDelta = Vector2.zero;
+        tmp.text = label;
+        tmp.fontSize = fontSize;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.color = Color.white;
+        tmp.font = font != null ? font : tmp.font;
+        tmp.raycastTarget = false;
+
+        if (onClick != null) btn.onClick.AddListener(() => onClick());
+        return btn;
+    }
+
+    private GameObject MakePanel(Color bg)
+    {
+        var go = new GameObject("RTPanel", typeof(RectTransform), typeof(Image));
+        var rt = go.GetComponent<RectTransform>();
+        rt.SetParent(canvasGo.transform, false);
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.sizeDelta = Vector2.zero;
+        go.GetComponent<Image>().color = bg;
+        go.transform.SetAsLastSibling();
+        return go;
+    }
+
+    private void EnsureEventSystem()
+    {
+        if (UnityEngine.Object.FindObjectOfType<EventSystem>() != null) return;
+        // 随画布同生命周期（不做 DontDestroyOnLoad，避免与开始界面的 EventSystem 重复）
+        new GameObject("RTEventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+    }
+}

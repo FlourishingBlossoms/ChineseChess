@@ -1,0 +1,1134 @@
+/* ════════════════════════════════════════════════════════════════════
+ *  RTGameController.cs — EX 模式（资源实时对战）主控制器 · 单机 MVP
+ *
+ *  用法：挂在 EX模式游戏界面 场景的 RTController 物体上。
+ *  本场景中经典模式的选择象棋 / 游戏界面UI / 死亡检查 已禁用，
+ *  ChessManager 保留（负责生成 32 个棋子）。
+ *
+ *  实现的设计文档：_check/新模式_资源实时对战_设计方案.md v2.1
+ *
+ *  【核心规则】
+ *  - 军饷：初始 30，2/3/5 每秒随阶段，上限 120，吃子赏金 40%
+ *  - 走子：扣军饷 + 棋子进入冷却；CD 按“每类棋子每方共享”计算
+ *          （走一个车，己方两个车同时进入 CD；卫单独一类）
+ *  - 开局：双方车/马/炮直接进入各自 CD
+ *  - 阶段：90s 解锁部署 → 5min 加速资源+禁产卫 → 10min 部署CD减缓
+ *          → 15min 禁止部署 → 20min 材料结算
+ *  - 重新部署：35 军饷；卒/士/象/卫无限次，车马炮合计 3 次；己方半场
+ *  - 卫：九宫内生产，40 军饷，仅 0~5 分钟，金色棋子
+ *  - 护驾：吃将时守方仕/卫未全灭 → 牺牲最近者代替将帅死亡，
+ *          攻击取消、军饷不退、攻击者不进 CD（v2.1 定稿）
+ *  - 胜负：吃掉将/帅；或 20 分钟材料多者胜（平比军饷）
+ *
+ *  【本文件的结构】
+ *    Awake/Start      初始化棋子、UI、难度（复用开始界面的选择）
+ *    Update           状态机（倒计时/进行中/结算）→ 资源/阶段 → AI → 输入 → UI
+ *    HandleInput      鼠标坐标反算棋盘行列（不再用 Physics2D 射线），命中稳定
+ *    ExecuteMove      玩家/AI 共用的走子入口：扣费 → 吃子/护驾 → 设 CD → 播放动画
+ *    Redeploy/Guard   重新部署与卫生产
+ *    Finish           胜负结算
+ *
+ *  【已知简化（见技术文档第 7 节）】
+ *  - AI 不移动自己生产的卫（卫对 AI 的主要价值是护驾）
+ *  - 联机 RT 尚未实现；单机 MVP 的校验逻辑按“服务端权威”风格集中在此
+ * ════════════════════════════════════════════════════════════════════ */
+using System.Collections.Generic;
+using UnityEngine;
+
+public class RTGameController : MonoBehaviour
+{
+    public static RTGameController Instance { get; private set; }
+
+    [Header("棋盘引用（EX 场景里已预填，与选择象棋相同的目标）")]
+    public Transform ChessBoardTransform;
+
+    [Header("侧栏让位（默认 0；窄屏/侧栏遮挡棋盘时可在 Inspector 设 1.0 左右）")]
+    public float BoardXOffset = 0f;
+
+    [Header("选中框（练习模式同款黄色框，场景里已预填）")]
+    public GameObject SelectionFramePrefab;
+    private GameObject selectionFrame;
+
+    // ---------- 状态机 ----------
+    // ★难度由开始界面的难度按钮写入 PlayerPrefs，本场景不再自建难度选择
+    private enum State { Countdown, Running, Finished }
+    private State state = State.Countdown;
+    private string difficulty = "Normal";
+
+    private RTUI ui;
+    private RTAIPlayer ai;
+
+    // ---------- 棋子 ----------
+    private List<RTUnit> units = new List<RTUnit>();
+    private Dictionary<GameObject, RTUnit> objMap = new Dictionary<GameObject, RTUnit>();
+    // ★走子 CD：每类棋子每方共用一个计时（键见 CdKey）。
+    //   车/马/炮/象/士/卒/帅各一个；卫单独一类，不与仕共享。
+    private Dictionary<int, float> typeCdUntil = new Dictionary<int, float>();
+    private int nextGuardId = RTConfig.FirstGuardId;
+    private float nextUiRefresh;   // 侧栏/卡槽刷新节流（约 12Hz，降低每帧字符串与卡槽对象的 GC）
+
+    // ---------- 资源 / 阶段 ----------
+    private float redRes, blackRes;
+    private float gameStartTime;
+    public float Elapsed { get; private set; }
+    private int phase;   // 0..4
+    private float countdown = 3f;
+
+    // ---------- 部署 / 生产 ----------
+    private float deployCdUntilRed, deployCdUntilBlack;
+    private float guardProdCdUntilRed, guardProdCdUntilBlack;
+    private float redActionReadyAt, blackActionReadyAt;   // 全局行动冷却（走子/部署/生产共用）
+    private int majorRedeployUsedRed, majorRedeployUsedBlack;
+
+    // ---------- 输入 ----------
+    private enum InputMode { None, RedeployPick, RedeployPlace, GuardPlace }
+    private InputMode inputMode = InputMode.None;
+    private int redeployUnitId = -1;
+    private int selectedId = -1;
+
+    private ChessManager cm;
+    private bool paused = false;   // ESC 暂停（timeScale=0，棋盘/AI/CD 全部冻结）
+    private readonly Dictionary<int, bool> cdVisualState = new Dictionary<int, bool>();
+    private static readonly Color GuardColor = new Color(1f, 0.85f, 0.35f);
+    private static readonly Color CdColor = new Color(0.55f, 0.55f, 0.55f);
+
+    // ---------- 对 AI 暴露 ----------
+    public List<RTUnit> Units => units;
+    public float BlackRes => blackRes;
+    public float RedRes => redRes;
+    public bool BlackActionReady => Time.time >= blackActionReadyAt;
+    private bool RedActionReady => Time.time >= redActionReadyAt;
+
+    /// <summary>记录一次行动，进入全局行动冷却；红黑各自计时。</summary>
+    private void ConsumeAction(bool red)
+    {
+        if (red)
+        {
+            redActionReadyAt = Time.time + RTConfig.HumanActionCd;
+            LastRedActionTime = Time.time;
+        }
+        else
+        {
+            blackActionReadyAt = Time.time + RTConfig.AiActionCd;
+        }
+    }
+
+    /// <summary>玩家最近一次行动的时间（AI 用它在玩家行动后等待一段时间再出手）。</summary>
+    public float LastRedActionTime { get; private set; }
+
+    /// <summary>棋子所属的 CD 类别键：红/黑分开，卫（士的 id≥32）单独一类。</summary>
+    private static int CdKey(RTUnit u)
+    {
+        int side = u.IsRed ? 0 : 100;
+        int kind = u.IsGuard ? 50 : (int)u.Type;
+        return side + kind;
+    }
+
+    /// <summary>该棋子所在类别的 CD 结束时间（同类棋子共享）。</summary>
+    public float CdEnd(RTUnit u) => typeCdUntil.TryGetValue(CdKey(u), out float t) ? t : 0f;
+
+    /// <summary>该棋子所在类别是否已冷却完毕。</summary>
+    public bool CdReady(RTUnit u) => Time.time >= CdEnd(u);
+
+    /// <summary>设置该棋子所属类别的 CD（只延长、不缩短已有 CD）。</summary>
+    private void SetTypeCd(RTUnit u, float duration)
+    {
+        int key = CdKey(u);
+        float end = Time.time + duration;
+        if (!typeCdUntil.TryGetValue(key, out float old) || end > old)
+            typeCdUntil[key] = end;
+    }
+
+    private void Awake()
+    {
+        Instance = this;
+    }
+
+    /// <summary>
+    /// 初始化：
+    /// 1) 找到 ChessManager 与棋盘 Transform，并把棋盘整体右移给左侧栏让位；
+    /// 2) 把 ChessManager 生成的 32 个棋子映射成 RTUnit；
+    /// 3) 读取开始界面写入的难度，创建 AI；
+    /// 4) 创建运行时 UI，绑定按钮与卡槽；
+    /// 5) 进入 3 秒开局倒计时。
+    /// </summary>
+    private void Start()
+    {
+        cm = GetComponent<ChessManager>();
+        if (cm == null) cm = FindObjectOfType<ChessManager>();
+
+        if (ChessBoardTransform == null)
+        {
+            var first = ChessManager.ChessArray[0];
+            if (first != null && first.Obj != null)
+                ChessBoardTransform = first.Obj.transform.parent;
+        }
+        if (ChessBoardTransform == null)
+            Debug.LogError("[RT] ChessBoardTransform 未找到，坐标换算会失败！");
+        else if (Mathf.Abs(BoardXOffset) > 0.001f)
+        {
+            // 当前相机正交尺寸 6.32，棋盘宽 4.5，默认居中时左侧栏落在空白区，
+            // 不会遮挡棋盘，所以 BoardXOffset 默认 0。
+            // 如果换到窄屏/竖屏发现侧栏压住棋盘，在 Inspector 把 BoardXOffset 调到 1.0 左右。
+            ChessBoardTransform.position += new Vector3(BoardXOffset, 0f, 0f);
+        }
+
+        BuildUnits();
+        CreateSelectionFrame();
+
+        redRes = RTConfig.StartResource;
+        blackRes = RTConfig.StartResource;
+
+        // ★复用开始界面的难度选择：难度由 开始界面UI.LoadDifficulty 写入 PlayerPrefs
+        difficulty = PlayerPrefs.GetString("Difficulty", "Normal");
+        if (string.IsNullOrEmpty(difficulty) || difficulty == "Double")
+            difficulty = "Normal";
+        ai = new RTAIPlayer(this, difficulty);
+
+        ui = new RTUI();
+        ui.Build();
+        ui.SetActions(OnRedeployButton, OnGuardButton, OnSurrender);
+        ui.SetCardClickHandler(OnCardClicked);
+        ui.SetPauseActions(ResumeGame, RestartGame, BackToMenu);
+        ui.ShowCountdown("3");
+        ui.Banner($"难度：{DifficultyName(difficulty)}", 2f);
+
+        AudioManager.PlayBgm("game");
+        Debug.Log($"[RT] EX模式就绪，难度 {difficulty}，倒计时开始");
+    }
+
+    // ══════════════════════════ 主循环 ══════════════════════════
+
+    private void Update()
+    {
+        // 移动动画只影响表现，不参与状态机；即使结算后也让残余动画播完
+        UpdateAnimations();
+        UpdateSelectionFrame();
+
+        if (state == State.Finished) return;
+
+        if (state == State.Countdown)
+        {
+            countdown -= Time.deltaTime;
+            ui.ShowCountdown(Mathf.CeilToInt(Mathf.Max(countdown, 0f)).ToString());
+            if (countdown <= 0f)
+            {
+                state = State.Running;
+                gameStartTime = Time.time;
+                ui.ShowCountdown("");
+                ApplyOpeningCooldowns();
+                ui.Banner("战斗开始！车马炮进入冷却", 2f);
+                AudioManager.PlaySfx("join");
+            }
+            return;
+        }
+
+        // Running
+        Elapsed = Time.time - gameStartTime;
+        UpdatePhase();
+
+        float rate = IncomeOfPhase(phase);
+        redRes = Mathf.Min(RTConfig.ResourceCap, redRes + rate * Time.deltaTime);
+        blackRes = Mathf.Min(RTConfig.ResourceCap, blackRes + rate * Time.deltaTime);
+
+        ai?.Tick();
+
+        if (Elapsed >= RTConfig.TimeLimit)
+        {
+            TimeUpSettle();
+            return;
+        }
+
+        HandleInput();
+        UpdateCdVisuals();
+        RefreshUI();
+    }
+
+    /// <summary>开局让双方车/马/炮全部进入各自 CD（同类共享）。</summary>
+    private void ApplyOpeningCooldowns()
+    {
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead) continue;
+            if (u.Type == ChessManager.Chess.ChessType.车 ||
+                u.Type == ChessManager.Chess.ChessType.马 ||
+                u.Type == ChessManager.Chess.ChessType.炮)
+            {
+                SetTypeCd(u, RTConfig.CdOf(u.Type));
+            }
+        }
+        Debug.Log("[RT] 开局冷却：双方车/马/炮进入 CD");
+    }
+
+    private static string DifficultyName(string d)
+    {
+        switch (d)
+        {
+            case "Easy": return "简单";
+            case "Hard": return "困难";
+            case "Lunatic": return "疯狂";
+            default: return "普通";
+        }
+    }
+
+    private void UpdatePhase()
+    {
+        int p = PhaseOf(Elapsed);
+        if (p == phase) return;
+        phase = p;
+        switch (p)
+        {
+            case 1:
+                ui.Banner("重新部署已解锁！", 2f);
+                AudioManager.PlaySfx("message");
+                break;
+            case 2:
+                ui.Banner("加速资源模式！卫生产已关闭", 2.5f);
+                AudioManager.PlaySfx("message");
+                break;
+            case 3:
+                ui.Banner("部署 CD 减缓", 2f);
+                break;
+            case 4:
+                ui.Banner("部署已完全禁止", 2.5f);
+                AudioManager.PlaySfx("message");
+                break;
+        }
+        Debug.Log($"[RT] 进入阶段 {p} @ {Elapsed:F0}s");
+    }
+
+    private static int PhaseOf(float t)
+    {
+        if (t < RTConfig.T1Start) return 0;
+        if (t < RTConfig.T2Start) return 1;
+        if (t < RTConfig.T3Start) return 2;
+        if (t < RTConfig.T4Start) return 3;
+        return 4;
+    }
+
+    private static float IncomeOfPhase(int p) =>
+        p == 0 ? RTConfig.IncomeT0 : p == 1 ? RTConfig.IncomeT1 : RTConfig.IncomeT2;
+
+    private static float DeployCdOfPhase(int p) =>
+        p <= 1 ? RTConfig.DeployCdT1 : p == 2 ? RTConfig.DeployCdT2 : RTConfig.DeployCdT3;
+
+    // ══════════════════════════ 玩家输入 ══════════════════════════
+
+    /// <summary>
+    /// 玩家输入。
+    ///
+    /// ★为什么不用 Physics2D.Raycast：
+    ///   经典模式用射线打 Collider，但棋子的 Collider 很小、层级/排序稍有变化
+    ///   就会“点不上”。EX 模式改为把鼠标世界坐标反算成棋盘行列，
+    ///   再查该格有没有棋子——命中范围就是整个格子，点击非常稳定。
+    /// </summary>
+    private void HandleInput()
+    {
+        // 右键取消当前选择/放置
+        if (Input.GetMouseButtonDown(1))
+        {
+            if (inputMode != InputMode.None || selectedId != -1)
+            {
+                inputMode = InputMode.None;
+                redeployUnitId = -1;
+                selectedId = -1;
+                ui.Info("");
+            }
+            return;
+        }
+
+        if (!Input.GetMouseButtonDown(0)) return;
+
+        // 点在 UI（侧栏按钮/卡槽/结算面板）上时，不处理棋盘点击
+        if (UnityEngine.EventSystems.EventSystem.current != null &&
+            UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject())
+            return;
+
+        if (!TryGetBoardCell(out int tx, out int ty)) return;
+
+        Vector2 world = Camera.main.ScreenToWorldPoint(Input.mousePosition);
+        RTUnit clicked = FindClickedUnit(world, tx, ty);
+
+        // 放置模式优先处理
+        switch (inputMode)
+        {
+            case InputMode.RedeployPick:
+                HandleRedeployPick(clicked);
+                return;
+            case InputMode.RedeployPlace:
+                HandleRedeployPlace(tx, ty);
+                return;
+            case InputMode.GuardPlace:
+                HandleGuardPlace(tx, ty);
+                return;
+        }
+
+        // 已选中 → 点敌子 = 吃子
+        if (selectedId != -1 && clicked != null && !clicked.IsRed)
+        {
+            TryPlayerMove(selectedId, clicked.X, clicked.Y);
+            return;
+        }
+
+        // 点己方棋子 → 选中/换选（练习模式同款：先选中并显示黄框，再判断能否走）
+        if (clicked != null && clicked.IsRed)
+        {
+            if (selectedId == clicked.Id)
+            {
+                selectedId = -1;          // 再点一次取消选中
+                return;
+            }
+
+            selectedId = clicked.Id;
+            AudioManager.PlaySfx("select");
+
+            float cdEnd = CdEnd(clicked);
+            if (Time.time < cdEnd)
+                ui.Info($"{clicked.DisplayName}（同类棋子）冷却中 {(cdEnd - Time.time):F1}s；冷却结束后点目标格");
+            else if (!RedActionReady)
+                ui.Info($"{clicked.DisplayName} 已选中；行动冷却 {redActionReadyAt - Time.time:F1}s");
+            else
+                ui.Info($"{clicked.DisplayName} 已选中，成本 {RTConfig.CostOf(clicked.Type):F0} → 点击目标格（右键取消）");
+            return;
+        }
+
+        // 已选中 → 点空格 = 走子
+        if (selectedId != -1)
+            TryPlayerMove(selectedId, tx, ty);
+    }
+
+    /// <summary>
+    /// 找到点击到的棋子：
+    /// 1) 先用 Physics2D.OverlapPointAll（练习模式的射线判定）找带 Collider 的棋子；
+    /// 2) 找不到再退回“逻辑格”查表。
+    /// 两层兜底保证点在棋子边缘/空白格也能稳定命中。
+    /// </summary>
+    private RTUnit FindClickedUnit(Vector2 world, int tx, int ty)
+    {
+        Collider2D[] hits = Physics2D.OverlapPointAll(world);
+        for (int i = 0; i < hits.Length; i++)
+        {
+            RTUnit u = LookupUnit(hits[i].gameObject);
+            if (u != null && !u.Dead) return u;
+        }
+        return RTMoveGen.At(units, tx, ty);
+    }
+
+    /// <summary>从 Collider 所在的 GameObject 往上找对应的 RTUnit（兼容子物体 Collider）。</summary>
+    private RTUnit LookupUnit(GameObject go)
+    {
+        if (go == null) return null;
+        Transform t = go.transform;
+        while (t != null)
+        {
+            if (objMap.TryGetValue(t.gameObject, out RTUnit u)) return u;
+            t = t.parent;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 创建选中框。优先用练习模式的 选择框.prefab；场景引用丢失时
+    /// 程序化生成一个 1.54×1.54 的黄色方框（保证黄框一定能显示）。
+    /// </summary>
+    private void CreateSelectionFrame()
+    {
+        if (SelectionFramePrefab != null)
+        {
+            selectionFrame = Instantiate(SelectionFramePrefab);
+            selectionFrame.name = "RTSelectionFrame";
+            selectionFrame.SetActive(false);
+            SpriteRenderer prefabSr = selectionFrame.GetComponentInChildren<SpriteRenderer>();
+            if (prefabSr != null) prefabSr.sortingOrder = 0;   // 棋子 sortingOrder=1，框在棋子下面
+            Debug.Log("[RT] 选中框：使用 选择框.prefab");
+            return;
+        }
+
+        // ---------- 程序化兜底：生成黄色方框纹理 ----------
+        const int size = 128;
+        const int border = 10;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.filterMode = FilterMode.Point;
+        Color clear = new Color(0f, 0f, 0f, 0f);
+        Color yellow = new Color(1f, 0.85f, 0.1f, 1f);
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                bool edge = x < border || x >= size - border || y < border || y >= size - border;
+                tex.SetPixel(x, y, edge ? yellow : clear);
+            }
+        }
+        tex.Apply();
+
+        Sprite sprite = Sprite.Create(tex, new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f), 128f);   // 128 px/u → 1.0 世界单位，下面放大到 1.54
+
+        selectionFrame = new GameObject("RTSelectionFrame", typeof(SpriteRenderer));
+        SpriteRenderer sr = selectionFrame.GetComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        sr.color = Color.yellow;
+        sr.sortingOrder = 0;
+        selectionFrame.transform.localScale = new Vector3(1.54f, 1.54f, 1f);
+        selectionFrame.SetActive(false);
+        Debug.LogWarning("[RT] SelectionFramePrefab 未指定，已用程序化黄色方框代替");
+    }
+
+    /// <summary>把黄色选中框移动到当前选中的棋子上；没有选中则隐藏。</summary>
+    private void UpdateSelectionFrame()
+    {
+        if (selectionFrame == null) return;
+
+        int id = selectedId;
+        if (id == -1 && inputMode == InputMode.RedeployPlace)
+            id = redeployUnitId;
+
+        RTUnit u = id != -1 ? ById(id) : null;
+        if (u == null || u.Dead || u.Obj == null || !u.Obj.activeInHierarchy)
+        {
+            if (selectionFrame.activeSelf) selectionFrame.SetActive(false);
+            return;
+        }
+
+        if (!selectionFrame.activeSelf) selectionFrame.SetActive(true);
+        Vector3 p = u.Obj.transform.position;
+        selectionFrame.transform.position = new Vector3(p.x, p.y, -2.05f);
+    }
+
+    // 棋盘 10 行的中心 Y（与 ToolManager.ChangeBackY 一致）。
+    // 这里不复用 ChangeToLineY，是因为它在两行之间留有 0.05 的“缝隙”，
+    // 点在那条缝上会返回 -1 → 表现为“点不上”。下面的最近行算法没有缝隙。
+    private static readonly float[] RowCentersY =
+    {
+        -2.2f, -1.7f, -1.2f, -0.75f, -0.2f, 0.3f, 0.75f, 1.25f, 1.75f, 2.3f
+    };
+
+    /// <summary>
+    /// 把鼠标位置换算成棋盘行列；点在棋盘外返回 false。
+    /// 采用“最近格”而不是带容差的匹配，点击落在格子任何位置都能命中。
+    /// </summary>
+    private bool TryGetBoardCell(out int tx, out int ty)
+    {
+        tx = ty = -1;
+        if (ChessBoardTransform == null || Camera.main == null) return false;
+
+        Vector2 world = Camera.main.ScreenToWorldPoint(Input.mousePosition);
+        Vector3 local = ChessBoardTransform.InverseTransformPoint(world);
+
+        // 棋盘横向：9 列，中心间距 0.5，中心列 x=0
+        if (local.x < -2.3f || local.x > 2.3f) return false;
+        tx = Mathf.Clamp(Mathf.RoundToInt(local.x / 0.5f + 4f), 0, 8);
+
+        // 棋盘纵向：10 行，行距不规则，取最近的中心
+        if (local.y < -2.45f || local.y > 2.55f) return false;
+        ty = 0;
+        float best = float.MaxValue;
+        for (int i = 0; i < RowCentersY.Length; i++)
+        {
+            float d = Mathf.Abs(local.y - RowCentersY[i]);
+            if (d < best) { best = d; ty = i; }
+        }
+        return true;
+    }
+
+    private void TryPlayerMove(int id, int tx, int ty)
+    {
+        RTUnit u = ById(id);
+        if (u == null || u.Dead) { selectedId = -1; return; }
+
+        if (!RedActionReady)
+        {
+            ui.Info($"行动冷却 {redActionReadyAt - Time.time:F1}s");
+            return;
+        }
+        if (Time.time < CdEnd(u)) { ui.Info($"{u.DisplayName} 同类棋子冷却中"); return; }
+
+        bool legal = false;
+        foreach (Vector2Int t in RTMoveGen.Targets(units, u))
+            if (t.x == tx && t.y == ty) { legal = true; break; }
+        if (!legal)
+        {
+            ui.Info("走法不合法");
+            AudioManager.PlaySfx("message");
+            return;
+        }
+
+        float cost = RTConfig.CostOf(u.Type);
+        if (redRes < cost)
+        {
+            ui.Info($"军饷不足（需要 {cost:F0}）");
+            return;
+        }
+
+        selectedId = -1;
+        ExecuteMove(id, tx, ty, true);
+    }
+
+    // ══════════════════════════ 走子执行（玩家/AI 共用） ══════════════════════════
+
+    /// <summary>
+    /// 走子唯一入口（玩家与 AI 共用）。
+    ///
+    /// 处理顺序：
+    /// 1. 先扣军饷（护驾拦截也不退款——v2.1 定稿）；
+    /// 2. 目标是对方将/帅 → 检查守方仕/卫：
+    ///      有 → 牺牲离将最近的仕/卫，攻击取消（棋子留在原地）；
+    ///      无 → 吃掉将/帅并结算；
+    /// 3. 普通吃子 → 隐藏被吃子、给赏金、攻方额外 CD；
+    /// 4. 设置该棋子“类别”的共享 CD；
+    /// 5. 更新逻辑坐标并播放 0.15 秒移动动画。
+    /// </summary>
+    public void ExecuteMove(int id, int tx, int ty, bool byRed)
+    {
+        RTUnit u = ById(id);
+        if (u == null || u.Dead) return;
+
+        // 扣军饷（护驾拦截也不退款——v2.1 定稿）
+        if (u.IsRed) redRes -= RTConfig.CostOf(u.Type);
+        else blackRes -= RTConfig.CostOf(u.Type);
+
+        // 任何一次攻击/走子都消耗本方的全局行动窗口（护驾拦截也算）
+        ConsumeAction(u.IsRed);
+
+        RTUnit victim = RTMoveGen.At(units, tx, ty);
+
+        // ---- 吃将：护驾判定 ----
+        if (victim != null && victim.Type == ChessManager.Chess.ChessType.帅)
+        {
+            RTUnit guard = PickGuard(victim.IsRed, victim.X, victim.Y);
+            if (guard != null)
+            {
+                KillUnit(guard);
+                ui.Banner("护驾！仕/卫代替将帅阵亡", 1.5f);
+                AudioManager.PlaySfx("check");
+                Debug.Log($"[RT] 护驾：{guard.DisplayName}#{guard.Id} 代替将帅阵亡（攻击取消，军饷不退）");
+                return;
+            }
+            KillUnit(victim);
+            Finish(byRed ? 1 : 2, "将帅被吃");
+            return;
+        }
+
+        // ---- 普通吃子 ----
+        if (victim != null)
+        {
+            KillUnit(victim);
+            float bounty = RTConfig.CostOf(victim.Type) * RTConfig.CaptureBountyRatio;
+            if (byRed) redRes = Mathf.Min(RTConfig.ResourceCap, redRes + bounty);
+            else blackRes = Mathf.Min(RTConfig.ResourceCap, blackRes + bounty);
+
+            float extra = (u.Type == ChessManager.Chess.ChessType.车 ||
+                           u.Type == ChessManager.Chess.ChessType.炮)
+                ? RTConfig.CaptureExtraCdHeavy : RTConfig.CaptureExtraCd;
+            SetTypeCd(u, RTConfig.CdOf(u.Type) + extra);
+            AudioManager.PlaySfx("capture");
+        }
+        else
+        {
+            SetTypeCd(u, RTConfig.CdOf(u.Type));
+            AudioManager.PlaySfx("move");
+        }
+
+        MoveObj(u, tx, ty);
+    }
+
+    /// <summary>
+    /// 护驾判定：在守方存活的仕/卫中，选离将帅曼哈顿距离最近的一个；
+    /// 距离相同选 id 较小的，保证服务端/客户端（未来联机）结果一致。
+    /// 返回 null 表示没有可护驾的棋子。
+    /// </summary>
+    private RTUnit PickGuard(bool defenderRed, int kx, int ky)
+    {
+        RTUnit best = null;
+        int bestDist = int.MaxValue;
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead || u.IsRed != defenderRed || u.Type != ChessManager.Chess.ChessType.士)
+                continue;
+            int dist = Mathf.Abs(u.X - kx) + Mathf.Abs(u.Y - ky);
+            if (dist < bestDist || (dist == bestDist && best != null && u.Id < best.Id))
+            {
+                best = u;
+                bestDist = dist;
+            }
+        }
+        return best;
+    }
+
+    private void KillUnit(RTUnit u)
+    {
+        u.Dead = true;
+        if (u.Obj != null) u.Obj.SetActive(false);
+        if (selectedId == u.Id) selectedId = -1;
+    }
+
+    /// <summary>
+    /// 把棋子的逻辑坐标更新到 (tx,ty)，并启动/直接设置表现位置。
+    /// animate=false 用于“生产卫”这种从无到有的生成，避免从世界原点飞过来。
+    /// </summary>
+    private void MoveObj(RTUnit u, int tx, int ty, bool animate = true)
+    {
+        u.X = tx;   // 逻辑坐标立即生效：AI/规则判定不用等动画
+        u.Y = ty;
+
+        if (u.Obj == null || ChessBoardTransform == null) return;
+
+        Vector3 target = ChessBoardTransform.TransformPoint(
+            new Vector3(ToolManager.ChangeBackX(tx), ToolManager.ChangeBackY(ty), -2f));
+
+        if (!animate || !u.Obj.activeInHierarchy)
+        {
+            u.Obj.transform.position = target;
+            u.Animating = false;
+            return;
+        }
+
+        u.AnimStart = u.Obj.transform.position;
+        u.AnimTarget = target;
+        u.AnimStartTime = Time.time;
+        u.Animating = true;
+    }
+
+    /// <summary>
+    /// 每帧推进所有棋子的移动动画（0.15 秒，ease-out）。
+    /// 逻辑坐标在 MoveObj 时已经更新，这里只负责“看起来在走”，
+    /// 所以动画不会影响吃子/胜负判定，也不会阻塞 AI 下一次决策。
+    /// </summary>
+    private void UpdateAnimations()
+    {
+        float duration = RTConfig.MoveAnimTime;
+        for (int i = 0; i < units.Count; i++)
+        {
+            RTUnit u = units[i];
+            if (!u.Animating || u.Obj == null || !u.Obj.activeInHierarchy) continue;
+
+            float t = (Time.time - u.AnimStartTime) / duration;
+            if (t >= 1f)
+            {
+                u.Obj.transform.position = u.AnimTarget;
+                u.Animating = false;
+            }
+            else
+            {
+                float eased = 1f - (1f - t) * (1f - t);   // ease-out，起步快、落点稳
+                u.Obj.transform.position = Vector3.Lerp(u.AnimStart, u.AnimTarget, eased);
+            }
+        }
+    }
+
+    private RTUnit ById(int id)
+    {
+        foreach (RTUnit u in units)
+            if (u.Id == id) return u;
+        return null;
+    }
+
+    // ══════════════════════════ 重新部署 ══════════════════════════
+
+    private void OnRedeployButton()
+    {
+        if (state != State.Running) return;
+        if (phase < 1) { ui.Info($"90 秒后解锁重新部署（还剩 {RTConfig.T1Start - Elapsed:F0}s）"); return; }
+        if (phase >= 4) { ui.Info("终局阶段，部署已禁止"); return; }
+        if (!RedActionReady) { ui.Info($"行动冷却 {redActionReadyAt - Time.time:F1}s"); return; }
+        if (Time.time < deployCdUntilRed) { ui.Info($"部署冷却 {(deployCdUntilRed - Time.time):F0}s"); return; }
+        if (redRes < RTConfig.RedeployCost) { ui.Info($"军饷不足（需要 {RTConfig.RedeployCost:F0}）"); return; }
+        inputMode = InputMode.RedeployPick;
+        ui.Info("重新部署：点击左侧卡槽选择棋子（右键取消）");
+    }
+
+    private void HandleRedeployPick(RTUnit clicked)
+    {
+        if (clicked == null || !clicked.IsRed || clicked.Dead) return;
+        if (clicked.Type == ChessManager.Chess.ChessType.帅)
+        {
+            ui.Info("将帅不能重新部署");
+            return;
+        }
+        if (Time.time < CdEnd(clicked))
+        {
+            ui.Info($"{clicked.DisplayName} 冷却中，不能重新部署");
+            return;
+        }
+        bool major = clicked.Type == ChessManager.Chess.ChessType.车 ||
+                     clicked.Type == ChessManager.Chess.ChessType.马 ||
+                     clicked.Type == ChessManager.Chess.ChessType.炮;
+        if (major && majorRedeployUsedRed >= RTConfig.MajorRedeployLimit)
+        {
+            ui.Info("车/马/炮每局限 3 次部署");
+            return;
+        }
+        redeployUnitId = clicked.Id;
+        inputMode = InputMode.RedeployPlace;
+        ui.Info($"{clicked.DisplayName} → 点击己方半场空格放置（右键取消）");
+    }
+
+    private void HandleRedeployPlace(int tx, int ty)
+    {
+
+        RTUnit u = ById(redeployUnitId);
+        if (u == null) { inputMode = InputMode.None; return; }
+
+        if (RTMoveGen.At(units, tx, ty) != null) { ui.Info("目标格被占用"); return; }
+        if (u.IsRed ? ty > 4 : ty < 5) { ui.Info("只能部署到己方半场"); return; }
+        if (u.IsGuard && !RTMoveGen.InPalace(tx, ty, true))
+        {
+            ui.Info("卫只能部署在九宫内");
+            return;
+        }
+
+        redRes -= RTConfig.RedeployCost;
+        ConsumeAction(true);
+        deployCdUntilRed = Time.time + DeployCdOfPhase(phase);
+        if (u.Type == ChessManager.Chess.ChessType.车 ||
+            u.Type == ChessManager.Chess.ChessType.马 ||
+            u.Type == ChessManager.Chess.ChessType.炮)
+            majorRedeployUsedRed++;
+
+        MoveObj(u, tx, ty);
+        SetTypeCd(u, RTConfig.RedeployMoveCd);
+
+        inputMode = InputMode.None;
+        redeployUnitId = -1;
+        AudioManager.PlaySfx("join");
+        ui.Banner("重新部署完成", 1f);
+    }
+
+    /// <summary>
+    /// 点击左侧卡槽：选择要重新部署的棋子。
+    /// 与“点棋盘上的己方棋子”走同一套校验，只是入口不同。
+    /// </summary>
+    private void OnCardClicked(int id)
+    {
+        if (state != State.Running) return;
+
+        if (phase < 1) { ui.Info($"90 秒后解锁重新部署（还剩 {RTConfig.T1Start - Elapsed:F0}s）"); return; }
+        if (phase >= 4) { ui.Info("终局阶段，部署已禁止"); return; }
+        if (!RedActionReady) { ui.Info($"行动冷却 {redActionReadyAt - Time.time:F1}s"); return; }
+        if (Time.time < deployCdUntilRed) { ui.Info($"部署冷却 {(deployCdUntilRed - Time.time):F0}s"); return; }
+        if (redRes < RTConfig.RedeployCost) { ui.Info($"军饷不足（需要 {RTConfig.RedeployCost:F0}）"); return; }
+
+        RTUnit u = ById(id);
+        if (u == null || u.Dead || !u.IsRed) return;
+        if (u.Type == ChessManager.Chess.ChessType.帅) { ui.Info("将帅不能重新部署"); return; }
+        if (Time.time < CdEnd(u)) { ui.Info($"{u.DisplayName} 冷却中，不能重新部署"); return; }
+
+        bool major = u.Type == ChessManager.Chess.ChessType.车 ||
+                     u.Type == ChessManager.Chess.ChessType.马 ||
+                     u.Type == ChessManager.Chess.ChessType.炮;
+        if (major && majorRedeployUsedRed >= RTConfig.MajorRedeployLimit)
+        {
+            ui.Info("车/马/炮每局限 3 次部署");
+            return;
+        }
+
+        redeployUnitId = id;
+        inputMode = InputMode.RedeployPlace;
+        AudioManager.PlaySfx("select");
+        ui.Info($"{u.DisplayName} → 点击己方半场空格放置（右键取消）");
+    }
+
+    /// <summary>
+    /// 生成左侧卡槽数据：所有存活的红方棋子（将/帅除外）各一张。
+    /// 卡槽状态优先级：未解锁 &gt; 已禁止 &gt; 冷却 &gt; 次数用尽 &gt; 军饷不足 &gt; 就绪。
+    /// </summary>
+    private List<RTCardView> BuildCardViews()
+    {
+        List<RTCardView> cards = new List<RTCardView>();
+
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead || !u.IsRed) continue;
+            if (u.Type == ChessManager.Chess.ChessType.帅) continue;   // 将帅不可部署
+
+            bool major = u.Type == ChessManager.Chess.ChessType.车 ||
+                         u.Type == ChessManager.Chess.ChessType.马 ||
+                         u.Type == ChessManager.Chess.ChessType.炮;
+            int usesLeft = RTConfig.MajorRedeployLimit - majorRedeployUsedRed;
+            float cd = CdEnd(u) - Time.time;
+
+            string sub;
+            bool ready;
+            if (phase < 1) { sub = "未解锁"; ready = false; }
+            else if (phase >= 4) { sub = "已禁止"; ready = false; }
+            else if (Time.time < redActionReadyAt) { sub = "行动CD"; ready = false; }
+            else if (cd > 0f) { sub = $"CD{cd:F1}"; ready = false; }
+            else if (major && usesLeft <= 0) { sub = "次数用尽"; ready = false; }
+            else if (redRes < RTConfig.RedeployCost) { sub = "军饷不足"; ready = false; }
+            else { sub = "就绪"; ready = true; }
+
+            // 部署总冷却也要反映在卡槽上，否则玩家点了才发现不能部署
+            if (ready && Time.time < deployCdUntilRed)
+            {
+                sub = $"部CD{(deployCdUntilRed - Time.time):F0}s";
+                ready = false;
+            }
+
+            cards.Add(new RTCardView
+            {
+                UnitId = u.Id,
+                Title = major ? $"{u.DisplayName}({usesLeft})" : u.DisplayName,
+                Sub = sub,
+                Ready = ready,
+                Selected = inputMode == InputMode.RedeployPlace && redeployUnitId == u.Id
+            });
+        }
+
+        return cards;
+    }
+
+    // ══════════════════════════ 生产卫 ══════════════════════════
+
+    private void OnGuardButton()
+    {
+        if (state != State.Running) return;
+        if (Elapsed >= RTConfig.T2Start) { ui.Info("5 分钟后卫生产已关闭"); return; }
+        if (!RedActionReady) { ui.Info($"行动冷却 {redActionReadyAt - Time.time:F1}s"); return; }
+        if (Time.time < guardProdCdUntilRed) { ui.Info($"生产冷却 {(guardProdCdUntilRed - Time.time):F0}s"); return; }
+        if (redRes < RTConfig.GuardCost) { ui.Info($"军饷不足（需要 {RTConfig.GuardCost:F0}）"); return; }
+        inputMode = InputMode.GuardPlace;
+        ui.Info("生产卫：点击己方九宫空格放置（右键取消）");
+    }
+
+    private void HandleGuardPlace(int tx, int ty)
+    {
+        if (!RTMoveGen.InPalace(tx, ty, true)) { ui.Info("卫只能放在己方九宫内"); return; }
+        if (RTMoveGen.At(units, tx, ty) != null) { ui.Info("目标格被占用"); return; }
+
+        redRes -= RTConfig.GuardCost;
+        ConsumeAction(true);
+        guardProdCdUntilRed = Time.time + RTConfig.GuardProduceCd;
+        SpawnGuard(true, tx, ty);
+        inputMode = InputMode.None;
+        ui.Banner("卫 已部署！", 1f);
+    }
+
+    /// <summary>AI 生产卫：找离将最近且未占用的己方九宫空格。</summary>
+    public void AIProduceGuard()
+    {
+        if (Elapsed >= RTConfig.T2Start) return;
+        if (!BlackActionReady) return;   // 与走子共用 AI 全局行动冷却
+        if (Time.time - LastRedActionTime < RTConfig.AiResponseDelay) return;
+        if (Time.time < guardProdCdUntilBlack) return;
+        if (blackRes < RTConfig.GuardCost) return;
+
+        RTUnit king = null;
+        foreach (RTUnit u in units)
+            if (!u.Dead && !u.IsRed && u.Type == ChessManager.Chess.ChessType.帅) { king = u; break; }
+        if (king == null) return;
+
+        int bx = -1, by = -1, bd = int.MaxValue;
+        for (int x = 3; x <= 5; x++)
+            for (int y = 7; y <= 9; y++)
+            {
+                if (RTMoveGen.At(units, x, y) != null) continue;
+                int d = Mathf.Abs(x - king.X) + Mathf.Abs(y - king.Y);
+                if (d < bd) { bd = d; bx = x; by = y; }
+            }
+        if (bx < 0) return;   // 九宫已满
+
+        blackRes -= RTConfig.GuardCost;
+        ConsumeAction(false);
+        guardProdCdUntilBlack = Time.time + RTConfig.GuardProduceCd;
+        SpawnGuard(false, bx, by);
+        ui.Banner("黑方生产了卫", 1f);
+    }
+
+    private void SpawnGuard(bool isRed, int tx, int ty)
+    {
+        GameObject prefab = isRed ? cm.红士 : cm.黑士;
+        if (prefab == null)
+        {
+            Debug.LogError("[RT] 找不到士的预制体，无法生产卫");
+            return;
+        }
+        GameObject obj = Instantiate(prefab);
+        obj.transform.SetParent(ChessBoardTransform, false);
+        obj.transform.localScale = new Vector3(0.5f, 0.5f, 1f);
+        obj.tag = isRed ? "红棋" : "黑棋";
+        SpriteRenderer sr = obj.GetComponentInChildren<SpriteRenderer>();
+        if (sr != null) sr.color = GuardColor;
+
+        RTUnit u = new RTUnit
+        {
+            Id = nextGuardId++,
+            IsRed = isRed,
+            Type = ChessManager.Chess.ChessType.士,
+            X = tx, Y = ty, Dead = false, Obj = obj
+        };
+        units.Add(u);
+        objMap[obj] = u;
+        MoveObj(u, tx, ty, false);
+        AudioManager.PlaySfx("join");
+    }
+
+    // ══════════════════════════ 胜负结算 ══════════════════════════
+
+    private void OnSurrender()
+    {
+        if (state != State.Running) return;
+        Finish(2, "红方认输");
+    }
+
+    private void TimeUpSettle()
+    {
+        float redMat = 0f, blackMat = 0f;
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead) continue;
+            float v = u.IsGuard ? RTConfig.GuardValue : RTConfig.ValueOf(u.Type);
+            if (u.IsRed) redMat += v; else blackMat += v;
+        }
+
+        if (Mathf.Abs(redMat - blackMat) < 0.5f)
+        {
+            if (Mathf.Abs(redRes - blackRes) < 0.5f)
+            {
+                Finish(0, "20分钟时间到，材料和军饷均相同");
+            }
+            else Finish(redRes > blackRes ? 1 : 2,
+                $"20分钟时间到，材料相同，军饷 {redRes:F0} vs {blackRes:F0}");
+        }
+        else
+        {
+            Finish(redMat > blackMat ? 1 : 2,
+                $"20分钟时间到，材料 {redMat:F0} vs {blackMat:F0}");
+        }
+    }
+
+    /// <summary>ESC 切换暂停：timeScale=0 冻结走子动画/AI/全部 CD。</summary>
+    private void TogglePause()
+    {
+        paused = !paused;
+        Time.timeScale = paused ? 0f : 1f;
+        ui.ShowPause(paused);
+        AudioManager.PlaySfx("click");
+        Debug.Log($"[RT] {(paused ? "暂停" : "继续")}");
+    }
+
+    private void ResumeGame()
+    {
+        if (!paused) return;
+        paused = false;
+        Time.timeScale = 1f;
+        ui.ShowPause(false);
+    }
+
+    private void RestartGame()
+    {
+        Time.timeScale = 1f;
+        SceneLoader.LoadScene("EX模式游戏界面");
+    }
+
+    private void BackToMenu()
+    {
+        Time.timeScale = 1f;
+        SceneLoader.LoadScene("开始界面");
+    }
+
+    /// <summary>winner: 1=红 2=黑 0=平局</summary>
+    private void Finish(int winner, string reason)
+    {
+        if (state == State.Finished) return;
+        state = State.Finished;
+        inputMode = InputMode.None;
+        selectedId = -1;
+        Time.timeScale = 1f;
+
+        Debug.Log($"[RT] 游戏结束: winner={winner}, 原因={reason}");
+        AudioManager.PlaySfx(winner == 1 ? "win" : winner == 2 ? "lose" : "message");
+        ui.ShowResult(winner, reason,
+            () => SceneLoader.LoadScene("EX模式游戏界面"),
+            () => SceneLoader.LoadScene("开始界面"));
+    }
+
+    // ══════════════════════════ 初始化 / 视觉 ══════════════════════════
+
+    private void BuildUnits()
+    {
+        units.Clear();
+        objMap.Clear();
+        ChessManager.Chess[] arr = ChessManager.ChessArray;
+        for (int i = 0; i < arr.Length; i++)
+        {
+            ChessManager.Chess c = arr[i];
+            if (c == null) continue;
+            RTUnit u = new RTUnit
+            {
+                Id = c.Id,
+                IsRed = c.Is_Red,
+                Type = c.Type,
+                X = ToolManager.ChangeToLineX(c.Vec_X),
+                Y = ToolManager.ChangeToLineY(c.Vec_Y),
+                Dead = false,
+                Obj = c.Obj
+            };
+            if (u.X < 0 || u.Y < 0)
+                Debug.LogWarning($"[RT] 棋子 {c.Id} 坐标换算失败 ({c.Vec_X},{c.Vec_Y})");
+            units.Add(u);
+            if (u.Obj != null) objMap[u.Obj] = u;
+        }
+        Debug.Log($"[RT] 棋子就绪：{units.Count} 个");
+    }
+
+    private void UpdateCdVisuals()
+    {
+        float now = Time.time;
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead || u.Obj == null) continue;
+            bool ready = now >= CdEnd(u);
+            if (cdVisualState.TryGetValue(u.Id, out bool v) && v == ready) continue;
+            cdVisualState[u.Id] = ready;
+            SpriteRenderer sr = u.Obj.GetComponentInChildren<SpriteRenderer>();
+            if (sr != null)
+                sr.color = ready ? (u.IsGuard ? GuardColor : Color.white) : CdColor;
+        }
+    }
+
+    private void RefreshUI()
+    {
+        // 侧栏文本每帧刷会不停产生新字符串和卡槽对象；12Hz 足够，且点击反馈
+        // 走的是 ui.Info 直调，不受这里节流影响。
+        if (Time.unscaledTime < nextUiRefresh) return;
+        nextUiRefresh = Time.unscaledTime + 0.08f;
+
+        float timeToNext = phase switch
+        {
+            0 => RTConfig.T1Start - Elapsed,
+            1 => RTConfig.T2Start - Elapsed,
+            2 => RTConfig.T3Start - Elapsed,
+            3 => RTConfig.T4Start - Elapsed,
+            _ => RTConfig.TimeLimit - Elapsed
+        };
+
+        bool redeployReady = phase >= 1 && phase <= 3 && Time.time >= deployCdUntilRed;
+        bool guardReady = Elapsed < RTConfig.T2Start && Time.time >= guardProdCdUntilRed;
+
+        // 信息栏内容
+        string info = "";
+        if (inputMode == InputMode.RedeployPick) info = "重新部署：点击己方棋子（右键取消）";
+        else if (inputMode == InputMode.RedeployPlace)
+        {
+            RTUnit u = ById(redeployUnitId);
+            info = $"重新部署：{u?.DisplayName} → 点击己方半场空格（右键取消）";
+        }
+        else if (inputMode == InputMode.GuardPlace) info = "生产卫：点击己方九宫空格（右键取消）";
+        else if (selectedId != -1)
+        {
+            RTUnit u = ById(selectedId);
+            float cd = u != null ? CdEnd(u) - Time.time : 0f;
+            info = cd > 0
+                ? $"{u.DisplayName} 冷却 {cd:F1}s"
+                : $"{u.DisplayName} 成本{RTConfig.CostOf(u.Type):F0} → 点击目标格（右键取消）";
+        }
+
+        if (string.IsNullOrEmpty(info) && !RedActionReady)
+            info = $"行动冷却 {redActionReadyAt - Time.time:F1}s";
+
+        string actionLabel = RedActionReady ? "就绪" : $"{redActionReadyAt - Time.time:F1}s";
+        ui.Refresh(redRes, blackRes, IncomeOfPhase(phase), phase, timeToNext,
+            Elapsed, DifficultyName(difficulty), actionLabel, redeployReady, guardReady, info);
+        ui.UpdateCards(BuildCardViews());
+    }
+}

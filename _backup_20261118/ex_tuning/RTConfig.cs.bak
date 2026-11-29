@@ -1,0 +1,98 @@
+/* ════════════════════════════════════════════════════════════════════
+ *  RTConfig.cs — EX 模式（资源实时对战）全部可调数值
+ *  来源：_check/新模式_资源实时对战_设计方案.md v2.1
+ *  调平衡只改这个文件，不动逻辑代码。
+ * ════════════════════════════════════════════════════════════════════ */
+public static class RTConfig
+{
+    // ---------- 军饷 ----------
+    public const float StartResource = 30f;
+    public const float ResourceCap = 120f;
+    public const float IncomeT0 = 2f;    // 0 ~ 90 秒
+    public const float IncomeT1 = 3f;    // 90 秒 ~ 5 分钟
+    public const float IncomeT2 = 5f;    // 5 分钟后（加速资源模式）
+    public const float CaptureBountyRatio = 0.4f;   // 吃子赏金 = 被吃子走子成本 × 40%
+
+    // ---------- 时间阶段（秒） ----------
+    public const float T1Start = 90f;     // 重新部署解锁
+    public const float T2Start = 300f;    // 5 分钟：加速资源 + 卫生产关闭
+    public const float T3Start = 600f;    // 10 分钟：部署 CD 减缓
+    public const float T4Start = 900f;    // 15 分钟：部署完全禁止
+    public const float TimeLimit = 1200f; // 20 分钟：按材料结算
+
+    // ---------- 部署（重新部署）CD ----------
+    public const float DeployCdT1 = 60f;
+    public const float DeployCdT2 = 30f;
+    public const float DeployCdT3 = 90f;
+
+    // ---------- 重新部署 ----------
+    public const float RedeployCost = 35f;
+    public const int MajorRedeployLimit = 3;    // 车/马/炮 每局合计次数
+    public const float RedeployMoveCd = 2f;     // 部署后该棋子走子 CD
+
+    // ---------- 卫（类仕，九宫内生产） ----------
+    public const float GuardCost = 40f;
+    public const float GuardProduceCd = 15f;
+    public const int FirstGuardId = 32;         // 卫从 id 32 开始（标准棋子 0-31）
+
+    // ---------- 走子成本 / 走子 CD ----------
+    public const float CostPawn = 4f;    public const float CdPawn = 1.2f;
+    public const float CostAdvisor = 6f; public const float CdAdvisor = 1.8f;   // 仕/卫
+    public const float CostElephant = 6f; public const float CdElephant = 1.8f; // 象
+    public const float CostHorse = 10f;  public const float CdHorse = 2.5f;
+    public const float CostCannon = 12f; public const float CdCannon = 3.0f;
+    public const float CostRook = 16f;   public const float CdRook = 3.5f;
+    public const float CostKing = 25f;   public const float CdKing = 5.0f;
+
+    // 吃子后额外 CD（攻方）
+    public const float CaptureExtraCd = 0.5f;
+    public const float CaptureExtraCdHeavy = 1.0f;   // 车/炮
+
+    public static float CostOf(ChessManager.Chess.ChessType t)
+    {
+        switch (t)
+        {
+            case ChessManager.Chess.ChessType.卒: return CostPawn;
+            case ChessManager.Chess.ChessType.士: return CostAdvisor;
+            case ChessManager.Chess.ChessType.象: return CostElephant;
+            case ChessManager.Chess.ChessType.马: return CostHorse;
+            case ChessManager.Chess.ChessType.炮: return CostCannon;
+            case ChessManager.Chess.ChessType.车: return CostRook;
+            case ChessManager.Chess.ChessType.帅: return CostKing;
+        }
+        return 0f;
+    }
+
+    public static float CdOf(ChessManager.Chess.ChessType t)
+    {
+        switch (t)
+        {
+            case ChessManager.Chess.ChessType.卒: return CdPawn;
+            case ChessManager.Chess.ChessType.士: return CdAdvisor;
+            case ChessManager.Chess.ChessType.象: return CdElephant;
+            case ChessManager.Chess.ChessType.马: return CdHorse;
+            case ChessManager.Chess.ChessType.炮: return CdCannon;
+            case ChessManager.Chess.ChessType.车: return CdRook;
+            case ChessManager.Chess.ChessType.帅: return CdKing;
+        }
+        return 0f;
+    }
+
+    /// <summary>基础棋力价值（AI 评估与 20 分钟材料结算共用）。卫略高于仕。</summary>
+    public static float ValueOf(ChessManager.Chess.ChessType t)
+    {
+        switch (t)
+        {
+            case ChessManager.Chess.ChessType.帅: return 10000f;
+            case ChessManager.Chess.ChessType.车: return 900f;
+            case ChessManager.Chess.ChessType.炮: return 450f;
+            case ChessManager.Chess.ChessType.马: return 400f;
+            case ChessManager.Chess.ChessType.象: return 200f;
+            case ChessManager.Chess.ChessType.士: return 200f;
+            case ChessManager.Chess.ChessType.卒: return 100f;
+        }
+        return 0f;
+    }
+
+    public const float GuardValue = 220f;   // 卫的材料价值（结算/AI 用）
+}

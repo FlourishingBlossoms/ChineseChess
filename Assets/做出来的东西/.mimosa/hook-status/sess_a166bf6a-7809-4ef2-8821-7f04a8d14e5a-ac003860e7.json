@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-11-28T12:58:32.986Z",
+  "sessionId": "sess_a166bf6a-7809-4ef2-8821-7f04a8d14e5a",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "E:\\大创项目\\大创项目\\项目内容\\_check\\fill_achievement_20261128.py",
+  "outcome": "inconclusive",
+  "coverage": "partial",
+  "findingCount": 0,
+  "durationMs": 18,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}

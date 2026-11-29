@@ -1,0 +1,953 @@
+/* ════════════════════════════════════════════════════════════════════
+ *  RTGameController.cs — EX 模式主控制器（替换经典 选择象棋）
+ *
+ *  ★2026-11-21 重写：EX 场景（复制自单人模式场景）不再挂 选择象棋，
+ *  由本组件接管全部对局流程。玩家输入部分按 选择象棋 原版流程实现：
+ *  射线点击 → 选中/走子/吃子 → 移动动画 → 将帅被吃结算。
+ *
+ *  与经典 选择象棋 的差异（EX 设计）：
+ *  1. 无回合限制：任意时刻可行动；★2026-11-28 人机接入——黑方由 RTAIPlayer
+ *     执子（默认开启，Inspector 的 AIEnabled 可关为"自由双控"：红黑都归玩家）；
+ *  2. 走法合法性用 RTMoveGen.CheckMoveRules（无送将预检，允许弃将，吃将即胜）；
+ *  3. 计时器为"正计时"（基于原版多人倒计时改造）：无滑条，
+ *     场景文本对象显示 mm:ss + 当前阶段提示（阶段时间点取自 RTConfig：
+ *     90s 部署解锁 / 5min 加速资源 / 10min 部署CD减缓 / 15min 禁止部署 / 20min 材料结算）。
+ *
+ *  场景接线（EX模式游戏界面.unity，与原选择象棋组件相同的引用）：
+ *    选择框 / ChessBoardTransform / WorringSign1 / WorringSign2 —— 原样拷贝；
+ *    计时文本 / 阶段文本 —— 场景里新增的两个 TMP 文本（Unity 侧接线）。
+ *  死亡检查（ESC 暂停 + 结算）保持启用，通过 RTGameController.AllowMove /
+ *  IsAIThinkingState / enabled 与本控制器协作。
+ *  旧版资源/部署/护驾/RT AI 的实现备份在 _backup_20261121/（RTAIPlayer.cs），
+ *  后续按步骤在新架构上逐步加回。
+ * ════════════════════════════════════════════════════════════════════ */
+using System.Collections.Generic;
+using UnityEngine;
+
+public class RTGameController : MonoBehaviour
+{
+    public static RTGameController Instance { get; private set; }
+
+    [Header("棋盘与UI引用（与原选择象棋相同的场景接线）")]
+    public GameObject 选择框;                // 选择框预制体（黄框）
+    public Transform ChessBoardTransform;    // 棋盘 Transform（坐标换算）
+    public GameObject WorringSign1;          // 警告UI: 走法非法
+    public GameObject WorringSign2;          // 警告UI: 回合非法（自由模式无回合，保留兼容）
+
+    [Header("UI 管理器（EX 场景的 RTUI 组件，代替经典 游戏界面UI）")]
+    public RTUI ui;                          // 计时/阶段/难度显示/卡槽 都在 RTUI
+
+    [Header("EX 人机（黑方 AI；难度取开始界面写入的 PlayerPrefs.Difficulty）")]
+    public bool AIEnabled = true;            // false = 自由双控模式（玩家同时操控红黑双方）
+    private RTAIPlayer aiPlayer;             // 黑方 AI（null = 自由模式）
+    private float lastRedActionTime = -99f;  // 玩家最近一次行动时间（AI 出手前要等 AiResponseDelay）
+    private readonly float[] blackCardCdUntil = new float[6];   // 黑方 AI 部署卡槽 CD（与红方同节奏）
+    private int blackMajorSpawnUsed = 0;     // 黑方车/马/炮 已部署次数（限产 RTConfig.MajorRedeployLimit）
+
+    // ==================== 走子流程状态（复刻 选择象棋 原版输入） ====================
+    private GameObject 选择棋子实例;          // 当前生成的高亮选择框实例
+    private int SelectedID = -1;              // 当前选中的棋子ID，-1=未选中
+    private int SelectedID1 = -1;             // 移动动画中的临时ID
+    public bool AllowMove { get; private set; } = false;   // 是否正在播放移动动画
+    private GameObject SelectedChessObj;      // 当前选中的棋子GameObject
+    private Vector3 ClickPosition;            // 棋子移动目标(世界坐标)
+    private Vector3 LocalTargetPos;           // 棋子移动目标(本地坐标)
+    private int pendingCaptureID = -1;        // 动画结束后要隐藏的被吃棋子ID
+    private float moveAnimStartTime;          // 本次移动动画开始时间
+    private bool moveAnimTimerStarted;        // 是否已记录本次动画开始时间
+    private const float MOVE_ANIM_MIN_TIME = 0.12f;  // 最短动画时长，避免近距离走子像瞬移
+
+    private bool IsIllegal = false;   private float TimeCounter = 0;   // 警告1计时
+    private bool IsIllegal2 = false;  private float TimeCounter2 = 0;  // 警告2计时
+
+    private ChessManager cm;               // 棋子预制体引用（生成新棋子用）
+
+    private bool gameOver = false;
+    /// <summary>EX 的 AI 是轻量同步决策：打分只在 RTUnit 快照上模拟，不改 ChessArray，
+    /// 不会让死亡检查读到中间态，因此恒为 false（死亡检查兼容查询）。</summary>
+    public bool IsAIThinkingState => false;
+
+    // ==================== 计时与阶段（正计时） ====================
+    private float gameStartTime;
+    private int lastPhase = -1;
+    private int lastShownSecond = -1;
+    private int currentPhase = 0;          // 当前阶段（军饷收入速率用）
+
+    // ==================== 军饷与卡槽部署（EX 资源规则，数值取自 RTConfig） ====================
+    private float redRes;                  // 红方军饷
+    private float blackRes;                // 黑方军饷（人机模式由 AI 花费；自由模式玩家双控）
+    private bool placingDeploy = false;    // 正在部署选点（左键放、右键取消）
+    private int placingCard = -1;          // 部署中的卡槽序号（0车 1马 2炮 3象 4仕 5卒）
+    private readonly float[] cardCdUntil = new float[6];   // 各卡槽的 CD 截止时间
+    private readonly float[] cardCdTotal = new float[6];   // 各卡槽本次 CD 总时长（恢复进度用）
+    private int nextExtraId = 32;          // 生成的新棋子 id 从 32 开始（标准棋子 0-31）
+    private int majorSpawnUsed = 0;        // 车/马/炮 本局已生成次数（合计上限 RTConfig.MajorRedeployLimit）
+    private readonly Dictionary<int, float> pieceCdUntil = new Dictionary<int, float>();  // 棋子部署 CD（灰→亮动画用）
+    private readonly Dictionary<int, float> pieceCdStart = new Dictionary<int, float>();
+
+    // ==================== 走子 CD（同类每方共用一个计时，EX 设计） ====================
+    // key = 红方 0+类型 / 黑方 100+类型；走一个车，己方两个车同时进 CD
+    private readonly Dictionary<int, float> typeCdUntil = new Dictionary<int, float>();
+    private readonly Dictionary<int, float> typeCdStart = new Dictionary<int, float>();
+
+    private static readonly Color PieceCdDark = new Color(0.15f, 0.13f, 0.10f);   // CD 最暗态
+    private static readonly Color PieceCdBright = Color.white;                    // CD 恢复态
+
+    private static int TypeKey(bool red, ChessManager.Chess.ChessType t) =>
+        (red ? 0 : 100) + (int)t;
+
+    private void SetTypeCd(bool red, ChessManager.Chess.ChessType t, float duration)
+    {
+        int k = TypeKey(red, t);
+        float end = Time.time + duration;
+        if (!typeCdUntil.TryGetValue(k, out float old) || end > old) typeCdUntil[k] = end;
+        typeCdStart[k] = Time.time;
+    }
+
+    public float TypeCdRemaining(bool red, ChessManager.Chess.ChessType t)
+    {
+        int k = TypeKey(red, t);
+        return typeCdUntil.TryGetValue(k, out float end) ? Mathf.Max(0f, end - Time.time) : 0f;
+    }
+
+    /// <summary>部署卡槽 CD 时长随阶段变化（RTConfig）：解锁期60s → 加速期30s → 减缓期90s。</summary>
+    private float CardDeployCd()
+    {
+        return currentPhase == 1 ? RTConfig.DeployCdT1
+             : currentPhase == 2 ? RTConfig.DeployCdT2
+             : RTConfig.DeployCdT3;
+    }
+
+    /// <summary>卡槽剩余 CD 秒数。</summary>
+    public float CardCdRemaining(int i) =>
+        (i < 0 || i >= cardCdUntil.Length) ? 0f : Mathf.Max(0f, cardCdUntil[i] - Time.time);
+
+    /// <summary>
+    /// 卡槽当前是否可用（阶段规则）：
+    /// 部署解锁期(90s~5min) 与 CD减缓期(10~15min) 可用；
+    /// 未解锁 / 生产关闭(5~10min) / 禁止部署(15min后) 不可用（卡槽保持全暗）。
+    /// </summary>
+    public bool CardAvailable(int i) => currentPhase == 1 || currentPhase == 3;
+
+    /// <summary>
+    /// 卡槽 CD 恢复进度（RTUI 的"底部变亮逐渐上升"动画用）：
+    /// 0 = 刚进入 CD（全暗）→ 1 = 恢复完成（全亮）。
+    /// </summary>
+    public float CardCdProgress(int i)
+    {
+        float remain = CardCdRemaining(i);
+        if (remain <= 0f) return 1f;
+        return Mathf.Clamp01(1f - remain / Mathf.Max(cardCdTotal[i], 0.01f));
+    }
+
+    /// <summary>是否处于部署选点模式（RTUI 拖动流程用它屏蔽卡槽点击）。</summary>
+    public bool IsPlacingDeploy => placingDeploy;
+
+    // ════════════ EX 人机：暴露给 RTAIPlayer 的只读钩子 ════════════
+
+    public bool GameOver => gameOver;
+    public bool HasAI => aiPlayer != null;
+    public float Elapsed => Time.time - gameStartTime;
+    public float BlackRes => blackRes;
+    public float LastRedActionTime => lastRedActionTime;
+    public int CurrentPhase => currentPhase;
+
+    /// <summary>棋子部署 CD 剩余秒数（灰→亮动画期间不可选中/不可动）。</summary>
+    public float PieceCdRemaining(int id) =>
+        pieceCdUntil.TryGetValue(id, out float end) ? Mathf.Max(0f, end - Time.time) : 0f;
+
+    /// <summary>黑方 AI 卡槽 CD 剩余秒数。</summary>
+    public float BlackCardCdRemaining(int i) =>
+        (i < 0 || i >= blackCardCdUntil.Length) ? 0f : Mathf.Max(0f, blackCardCdUntil[i] - Time.time);
+
+    /// <summary>黑方车/马/炮 剩余可部署次数。</summary>
+    public int BlackMajorLeft => RTConfig.MajorRedeployLimit - blackMajorSpawnUsed;
+
+    private void Awake()
+    {
+        Instance = this;
+
+        // RTUI 引用兜底（场景接线遗漏时按类型查找）+ 反向绑定
+        if (ui == null) ui = FindObjectOfType<RTUI>();
+        if (ui != null) ui.Bind(this);
+
+        // ChessManager 引用（取红方棋子预制体）
+        cm = GetComponent<ChessManager>();
+        if (cm == null) cm = FindObjectOfType<ChessManager>();
+
+        // 选择框实例化（与 选择象棋.Awake 同款）
+        if (选择框 != null && 选择棋子实例 == null)
+        {
+            选择棋子实例 = Instantiate(选择框);
+            选择棋子实例.SetActive(false);
+        }
+
+        if (WorringSign1 != null) WorringSign1.SetActive(false);
+        else Debug.LogWarning("[RT] WorringSign1 未赋值，跳过");
+        if (WorringSign2 != null) WorringSign2.SetActive(false);
+        else Debug.LogWarning("[RT] WorringSign2 未赋值，跳过");
+
+        if (ChessBoardTransform == null)
+            Debug.LogError("[RT] ChessBoardTransform 未赋值，坐标换算会失败！");
+
+        // 军饷初始值（RTConfig：开局 30，上限 120，按阶段 2/3/5 每秒收入，红黑同速率）
+        redRes = RTConfig.StartResource;
+        blackRes = RTConfig.StartResource;
+        if (ui != null) ui.UpdateRes(redRes, blackRes);
+
+        // ★开局：双方车/马/炮全部进入同类共享 CD（EX 设计）
+        foreach (ChessManager.Chess c in ChessManager.ChessArray)
+        {
+            if (c == null || c.Is_Dead) continue;
+            if (c.Type == ChessManager.Chess.ChessType.车 ||
+                c.Type == ChessManager.Chess.ChessType.马 ||
+                c.Type == ChessManager.Chess.ChessType.炮)
+                SetTypeCd(c.Is_Red, c.Type, RTConfig.CdOf(c.Type));
+        }
+
+        gameStartTime = Time.time;
+        UpdatePhaseUI(true);
+
+        // ★EX 人机：默认 AI 执黑（难度取开始界面 EX 入口写入的 PlayerPrefs.Difficulty）；
+        //   Inspector 取消勾选 AIEnabled 可回到"自由双控"模式
+        if (AIEnabled)
+        {
+            string diff = PlayerPrefs.GetString("Difficulty", "Normal");
+            aiPlayer = new RTAIPlayer(this, diff);
+            Debug.Log($"[RT] EX人机模式就绪：AI 执黑，难度 {diff}，正计时开始");
+        }
+        else
+        {
+            Debug.Log("[RT] EX自由模式就绪：无AI，红黑双方由玩家操控，正计时开始");
+        }
+    }
+
+    private void Update()
+    {
+        // ========== 阶段1: 移动动画播放 ==========
+        if (AllowMove)
+        {
+            if (!moveAnimTimerStarted)
+            {
+                moveAnimStartTime = Time.time;
+                moveAnimTimerStarted = true;
+            }
+
+            // 向目标位置移动（速度 10，与原版一致）
+            SelectedChessObj.transform.position = Vector3.MoveTowards(
+                SelectedChessObj.transform.position, ClickPosition, Time.deltaTime * 10f);
+
+            // 到达目标，且至少播放 MOVE_ANIM_MIN_TIME 秒
+            if (Vector3.Distance(SelectedChessObj.transform.position, ClickPosition) < 0.1f &&
+                Time.time - moveAnimStartTime >= MOVE_ANIM_MIN_TIME)
+            {
+                SelectedChessObj.transform.position = ClickPosition;
+                moveAnimTimerStarted = false;
+                ChessManager.ChessArray[SelectedID1].Vec_X = LocalTargetPos.x;
+                ChessManager.ChessArray[SelectedID1].Vec_Y = LocalTargetPos.y;
+
+                // 音效：在状态被清理前记录本步信息（走子颜色/是否吃子）
+                bool sfxMoverRed = ChessManager.ChessArray[SelectedID1].Is_Red;
+                bool sfxCapture = (pendingCaptureID != -1);
+
+                // 动画结束时隐藏被吃的棋子(SetActive(false))
+                if (pendingCaptureID != -1)
+                {
+                    if (ChessManager.ChessArray[pendingCaptureID] != null &&
+                        ChessManager.ChessArray[pendingCaptureID].Obj != null)
+                    {
+                        ChessManager.ChessArray[pendingCaptureID].Obj.SetActive(false);
+                    }
+                    pendingCaptureID = -1;
+                }
+
+                // 清理动画状态
+                AllowMove = false;
+                SelectedID = -1;
+                SelectedID1 = -1;
+                SelectedChessObj = null;
+
+                // 落地声：吃子播capture，普通落子播move
+                AudioManager.PlaySfx(sfxCapture ? "capture" : "move");
+
+                // 将帅被吃 → 结算（EX 的唯一胜负条件）
+                CheckGameOver();
+                if (!gameOver) PlayCheckSoundIfCheck(sfxMoverRed);
+            }
+            return;  // 动画期间禁止玩家操作
+        }
+
+        // ========== 阶段1.5: 卡槽部署模式输入（左键选落点，右键取消） ==========
+        if (placingDeploy && !gameOver)
+        {
+            if (Input.GetMouseButtonDown(1))
+            {
+                placingDeploy = false;
+                if (ui != null) ui.ShowMessage("已取消部署");
+                return;
+            }
+            if (Input.GetMouseButtonDown(0))
+            {
+                HandleDeployClick();
+                return;
+            }
+        }
+
+        // ========== 阶段2: 玩家鼠标点击（原版输入流程，无回合限制） ==========
+        if (Input.GetMouseButtonDown(0) && !gameOver)
+        {
+            Vector2 MousePosition = Camera.main.ScreenToWorldPoint(Input.mousePosition);
+            RaycastHit2D hit = Physics2D.Raycast(MousePosition, Vector2.zero);
+
+            if (hit.collider != null)
+            {
+                // --- 情况A：当前没有选中棋子 → 选中一个 ---
+                // ★自由模式：红棋黑棋都可选中，无回合方检查
+                if (SelectedID == -1)
+                {
+                    if (hit.transform.tag == "红棋" || hit.transform.tag == "黑棋")
+                    {
+                        int clickedId = ToolManager.GetChessId(hit.transform.gameObject);
+
+                        // ★人机模式：黑棋归 AI，玩家只能执红
+                        if (aiPlayer != null && (ChessManager.ChessArray[clickedId] == null ||
+                                                 !ChessManager.ChessArray[clickedId].Is_Red))
+                        {
+                            if (ui != null) ui.ShowMessage("人机模式下黑方由 AI 执子");
+                            return;
+                        }
+
+                        // ★部署 CD 中的棋子不可选中（与"灰→亮"动画对应）
+                        if (pieceCdUntil.ContainsKey(clickedId) && Time.time < pieceCdUntil[clickedId])
+                        {
+                            if (ui != null)
+                                ui.ShowMessage("该棋子部署冷却中 " +
+                                    (pieceCdUntil[clickedId] - Time.time).ToString("F1") + "s");
+                            return;
+                        }
+
+                        SelectedID = clickedId;
+                        SelectedChessObj = hit.transform.gameObject;
+                        选择棋子实例.transform.position = hit.transform.position;
+                        选择棋子实例.SetActive(true);
+
+                        // ★同类 CD 中：仍可选中（原版 UX），提示剩余时间
+                        float selCd = TypeCdRemaining(ChessManager.ChessArray[SelectedID].Is_Red,
+                                                      ChessManager.ChessArray[SelectedID].Type);
+                        if (selCd > 0f && ui != null)
+                            ui.ShowMessage(ChessManager.ChessArray[SelectedID].Type + " 冷却中 " +
+                                           selCd.ToString("F1") + "s（结束后可走）");
+
+                        // 音效：选中棋子成功
+                        AudioManager.PlaySfx("select");
+                    }
+                }
+                // --- 情况B：已经选中了棋子 → 尝试移动/吃子/换选 ---
+                else
+                {
+                    选择棋子实例.SetActive(false);
+
+                    // ---- B1: 点击棋盘空位 → 普通移动 ----
+                    if (hit.transform.tag == "棋盘")
+                    {
+                        var mover = ChessManager.ChessArray[SelectedID];
+                        float cost = RTConfig.CostOf(mover.Type);
+                        float pool = mover.Is_Red ? redRes : blackRes;
+
+                        // ★走子 CD：同类每方共用一个计时，冷却中不能走
+                        float cdRemain = TypeCdRemaining(mover.Is_Red, mover.Type);
+                        if (cdRemain > 0f)
+                        {
+                            if (ui != null) ui.ShowMessage(mover.Type + " 冷却中 " + cdRemain.ToString("F1") + "s");
+                            return;
+                        }
+
+                        // ★走子扣费
+                        if (pool < cost)
+                        {
+                            if (ui != null) ui.ShowMessage((mover.Is_Red ? "红" : "黑") + "方军饷不足（" + mover.Type + "需要 " + cost + "）");
+                            return;
+                        }
+
+                        // ★走法合法性：RTMoveGen（无送将预检，允许弃将，吃将即胜）
+                        Vector3 localTargetPos = ChessBoardTransform.InverseTransformPoint(hit.point);
+                        if (RTMoveGen.CheckMoveRules(SelectedID, localTargetPos.x, localTargetPos.y, -1))
+                        {
+                            AllowMove = true;
+
+                            // 坐标转换：本地坐标 → 逻辑坐标 → 居中本地坐标 → 世界坐标(动画目标)
+                            int targetLogY = ToolManager.ChangeToLineY(localTargetPos.y);
+                            int targetLogX = ToolManager.ChangeToLineX(localTargetPos.x);
+
+                            float centeredX = ToolManager.ChangeBackX(targetLogX);
+                            float centeredY = ToolManager.ChangeBackY(targetLogY);
+                            LocalTargetPos = new Vector3(centeredX, centeredY, 0);
+                            ClickPosition = ChessBoardTransform.TransformPoint(new Vector3(centeredX, centeredY, -2f));
+
+                            // ★扣军饷 + 走子 CD（同类每方共用）
+                            if (mover.Is_Red) redRes -= cost; else blackRes -= cost;
+                            if (ui != null) ui.UpdateRes(redRes, blackRes);
+                            SetTypeCd(mover.Is_Red, mover.Type, RTConfig.CdOf(mover.Type));
+
+                            SelectedID1 = SelectedID;
+                            SelectedID = -1;
+                        }
+                        else
+                        {
+                            IsIllegal = true; WorringSign1.SetActive(true); SelectedID = -1;
+                        }
+                    }
+                    // ---- B2: 点击了棋子 → 吃子或换选 ----
+                    else if (hit.transform.tag == "红棋" || hit.transform.tag == "黑棋")
+                    {
+                        int targetChessId = ToolManager.GetChessId(hit.transform.gameObject);
+
+                        // 点的是自己人 → 切换选中
+                        if (ChessManager.ChessArray[SelectedID].Is_Red == ChessManager.ChessArray[targetChessId].Is_Red)
+                        {
+                            SelectedID = targetChessId;
+                            SelectedChessObj = hit.transform.gameObject;
+                            选择棋子实例.transform.position = hit.transform.position;
+                            选择棋子实例.SetActive(true);
+                            AudioManager.PlaySfx("select");
+                            return;
+                        }
+
+                        // 点的是敌人 → 尝试吃子
+                        Vector3 localTargetPos = ChessBoardTransform.InverseTransformPoint(hit.point);
+                        var mover = ChessManager.ChessArray[SelectedID];
+                        float cost = RTConfig.CostOf(mover.Type);
+                        float pool = mover.Is_Red ? redRes : blackRes;
+
+                        // ★走子 CD：同类每方共用，冷却中不能走
+                        float cdRemain = TypeCdRemaining(mover.Is_Red, mover.Type);
+                        if (cdRemain > 0f)
+                        {
+                            if (ui != null) ui.ShowMessage(mover.Type + " 冷却中 " + cdRemain.ToString("F1") + "s");
+                            return;
+                        }
+
+                        // ★走子扣费
+                        if (pool < cost)
+                        {
+                            if (ui != null) ui.ShowMessage((mover.Is_Red ? "红" : "黑") + "方军饷不足（" + mover.Type + "需要 " + cost + "）");
+                            return;
+                        }
+
+                        // ★走法合法性：RTMoveGen（无送将预检，允许弃将，吃将即胜）
+                        if (RTMoveGen.CheckMoveRules(SelectedID, localTargetPos.x, localTargetPos.y, targetChessId))
+                        {
+                            // ★护驾判定（先算好再扣费）：吃将时守方还有活仕 →
+                            //   最近的仕代替将帅阵亡，攻击取消。EX 设计：攻击取消"不退款、不进CD"
+                            var targetChess = ChessManager.ChessArray[targetChessId];
+                            int guardId = -1;
+                            bool guardIntercept = false;
+                            if (targetChess.Type == ChessManager.Chess.ChessType.帅)
+                            {
+                                guardId = FindNearestLiveAdvisor(targetChess.Is_Red, targetChess);
+                                guardIntercept = guardId != -1;
+                            }
+
+                            // ★扣军饷（护驾也不退款——攻击尝试照常计费）
+                            if (mover.Is_Red) redRes -= cost; else blackRes -= cost;
+                            if (ui != null) ui.UpdateRes(redRes, blackRes);
+
+                            if (guardIntercept)
+                            {
+                                var guard = ChessManager.ChessArray[guardId];
+                                guard.Is_Dead = true;
+                                if (guard.Obj != null) guard.Obj.SetActive(false);
+                                if (ui != null) ui.ShowMessage("护驾！仕代替将帅阵亡");
+                                AudioManager.PlaySfx("capture");
+                                SelectedID = -1;
+                                选择棋子实例.SetActive(false);
+                                return;   // 攻击取消：将帅存活，不进走子CD
+                            }
+
+                            // 标记死亡，但不Destroy，等动画结束再隐藏
+                            ChessManager.ChessArray[targetChessId].Is_Dead = true;
+                            pendingCaptureID = targetChessId;
+                            AllowMove = true;
+
+                            int targetLogY = ToolManager.ChangeToLineY(localTargetPos.y);
+                            int targetLogX = ToolManager.ChangeToLineX(localTargetPos.x);
+
+                            float centeredX = ToolManager.ChangeBackX(targetLogX);
+                            float centeredY = ToolManager.ChangeBackY(targetLogY);
+                            LocalTargetPos = new Vector3(centeredX, centeredY, 0);
+                            ClickPosition = ChessBoardTransform.TransformPoint(new Vector3(centeredX, centeredY, -2f));
+
+                            // ★走子 CD：同类每方共用，吃子攻方加成（车/炮 1.5s，其余 0.8s）
+                            float extra = (mover.Type == ChessManager.Chess.ChessType.车 ||
+                                           mover.Type == ChessManager.Chess.ChessType.炮)
+                                          ? RTConfig.CaptureExtraCdHeavy : RTConfig.CaptureExtraCd;
+                            SetTypeCd(mover.Is_Red, mover.Type, RTConfig.CdOf(mover.Type) + extra);
+
+                            SelectedID1 = SelectedID;
+                            SelectedID = -1;
+                        }
+                        else
+                        {
+                            IsIllegal = true; WorringSign1.SetActive(true); SelectedID = -1;
+                        }
+                    }
+                    else
+                    {
+                        SelectedID = -1;  // 点了其他东西，取消选中
+                    }
+                }
+            }
+        }
+
+        // ========== 阶段2.5: EX 人机 —— 黑方 AI 决策（实时模式，与玩家并行行动） ==========
+        // 暂停（死亡检查 ESC）会禁用本组件 → Update 停 → AI 自动停；动画期间不决策。
+        if (aiPlayer != null && !gameOver && !AllowMove)
+            aiPlayer.Tick();
+
+        // ========== 阶段3: UI警告计时器 ==========
+        if (IsIllegal)
+        {
+            TimeCounter += Time.deltaTime;
+            if (TimeCounter >= 1) { WorringSign1.SetActive(false); TimeCounter = 0; IsIllegal = false; }
+        }
+        else if (IsIllegal2)
+        {
+            TimeCounter2 += Time.deltaTime;
+            if (TimeCounter2 >= 1) { WorringSign2.SetActive(false); TimeCounter2 = 0; IsIllegal2 = false; }
+        }
+
+        // ========== 阶段4: 正计时 + 阶段提示 ==========
+        UpdatePhaseUI(false);
+
+        // ========== 阶段5: 军饷收入（按当前阶段速率，红黑同速率；游戏结束后停止） ==========
+        if (!gameOver)
+        {
+            float income = currentPhase == 0 ? RTConfig.IncomeT0
+                         : currentPhase == 1 ? RTConfig.IncomeT1
+                         : RTConfig.IncomeT2;
+            redRes = Mathf.Min(RTConfig.ResourceCap, redRes + income * Time.deltaTime);
+            blackRes = Mathf.Min(RTConfig.ResourceCap, blackRes + income * Time.deltaTime);
+        }
+
+        // ========== 阶段6: 棋子 CD 渐亮动画（走子CD + 部署CD，由最暗到亮） ==========
+        UpdatePieceCdVisuals();
+    }
+
+    /// <summary>
+    /// 棋子 CD 渐亮动画（由最暗到亮）：同时覆盖两类 CD——
+    /// ① 走子 CD（同类每方共用，同型的两枚棋子一起渐亮）；
+    /// ② 部署 CD（新生成的棋子，2 秒）。
+    /// 单枚棋子取两者中更暗的进度，全部结束后恢复纯白。
+    /// </summary>
+    private void UpdatePieceCdVisuals()
+    {
+        // 清理到期的部署 CD 条目
+        List<int> finishedPieces = null;
+        foreach (var kvp in pieceCdUntil)
+            if (Time.time >= kvp.Value)
+            {
+                finishedPieces ??= new List<int>();
+                finishedPieces.Add(kvp.Key);
+            }
+        if (finishedPieces != null)
+            foreach (int id in finishedPieces)
+            {
+                pieceCdUntil.Remove(id);
+                pieceCdStart.Remove(id);
+            }
+
+        int count = ChessManager.ChessArray.Length;
+        for (int i = 0; i < count; i++)
+        {
+            var c = ChessManager.ChessArray[i];
+            if (c == null || c.Obj == null) continue;
+            var sr = c.Obj.GetComponentInChildren<SpriteRenderer>();
+            if (sr == null) continue;
+
+            // 恢复进度：1=全亮，越小越暗（走子CD 与 部署CD 取更暗者）
+            float frac = 1f;
+
+            int tk = TypeKey(c.Is_Red, c.Type);
+            if (typeCdUntil.TryGetValue(tk, out float tend) && Time.time < tend)
+            {
+                float tstart = typeCdStart.TryGetValue(tk, out float s0) ? s0 : tend - 0.01f;
+                frac = Mathf.Min(frac, Mathf.Clamp01(1f - (tend - Time.time) / Mathf.Max(tend - tstart, 0.01f)));
+            }
+            if (pieceCdUntil.TryGetValue(i, out float pend) && Time.time < pend)
+            {
+                float pstart = pieceCdStart.TryGetValue(i, out float s1) ? s1 : pend - 0.01f;
+                frac = Mathf.Min(frac, Mathf.Clamp01(1f - (pend - Time.time) / Mathf.Max(pend - pstart, 0.01f)));
+            }
+
+            if (frac >= 1f)
+            {
+                if (sr.color != PieceCdBright) sr.color = PieceCdBright;
+            }
+            else
+            {
+                sr.color = Color.Lerp(PieceCdDark, PieceCdBright, frac);
+            }
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  卡槽部署（点卡槽 → 选落点 → 扣费/CD）
+    //  流程：RTUI 检测到卡槽点击 → OnCardClicked 进入部署选点模式 →
+    //        Update 的部署分支处理落点点击 → 校验（空格/己方半场/军饷）→
+    //        传送最近的同类型红方棋子 → 扣军饷 + 卡槽进入 CD。
+    // ════════════════════════════════════════════════════════════════
+
+    /// <summary>RTUI 检测到卡槽点击时调用（卡槽序号：0车 1马 2炮 3象 4仕 5卒）。</summary>
+    public void OnCardClicked(int cardIndex)
+    {
+        if (gameOver || placingDeploy) return;
+        if (cardIndex < 0 || cardIndex >= cardCdUntil.Length) return;
+
+        // ★阶段限制：开局 90 秒内部署未解锁
+        if (currentPhase < 1)
+        {
+            if (ui != null) ui.ShowMessage("部署 " +
+                Mathf.CeilToInt(RTConfig.T1Start - (Time.time - gameStartTime)) + " 秒后解锁");
+            return;
+        }
+        // ★阶段限制：5 分钟生产关闭；15 分钟部署禁止
+        if (currentPhase >= 2)
+        {
+            if (ui != null) ui.ShowMessage(currentPhase >= 4 ? "部署已禁止（最终阶段）" : "生产已关闭（加速资源阶段）");
+            return;
+        }
+
+        // 卡槽 CD 中
+        if (Time.time < cardCdUntil[cardIndex])
+        {
+            if (ui != null) ui.ShowMessage("该卡槽冷却中 " + CardCdRemaining(cardIndex).ToString("F1") + "s");
+            return;
+        }
+
+        // 军饷检查
+        if (redRes < RTConfig.RedeployCost)
+        {
+            if (ui != null) ui.ShowMessage("军饷不足（部署需要 " + RTConfig.RedeployCost + "）");
+            return;
+        }
+
+        // 进入部署选点模式（取消当前选子，避免两套输入打架）
+        placingDeploy = true;
+        placingCard = cardIndex;
+        SelectedID = -1;
+        选择棋子实例.SetActive(false);
+        if (ui != null)
+            ui.ShowMessage("部署" + RTUI.CardTypes[cardIndex] + "：点击己方半场空格（右键取消）");
+        AudioManager.PlaySfx("select");
+    }
+
+    /// <summary>部署模式下的棋盘点击：委托给统一入口（失败保持部署模式继续选点）。</summary>
+    private void HandleDeployClick()
+    {
+        bool ok = TryDeployAtScreen(Input.mousePosition, placingCard);
+        if (ok) placingDeploy = false;
+    }
+
+    /// <summary>
+    /// ★部署统一入口（点击选点 与 卡槽拖动 松手 两种方式都走这里）。
+    /// 校验：棋盘空格 / 己方半场 / 军饷 / 车马炮限产 → 在落点生成一枚新的红方棋子，
+    /// 扣军饷 + 卡槽 CD + 新棋子进入部署 CD（灰→亮渐变动画）。
+    /// 返回 true = 部署成功。
+    /// </summary>
+    public bool TryDeployAtScreen(Vector3 screenPos, int cardIndex)
+    {
+        if (cardIndex < 0 || cardIndex >= cardCdUntil.Length) return false;
+
+        // ★阶段限制（与点击路径一致）
+        if (currentPhase < 1)
+        {
+            if (ui != null) ui.ShowMessage("部署 " +
+                Mathf.CeilToInt(RTConfig.T1Start - (Time.time - gameStartTime)) + " 秒后解锁");
+            return false;
+        }
+        if (currentPhase >= 2)
+        {
+            if (ui != null) ui.ShowMessage(currentPhase >= 4 ? "部署已禁止（最终阶段）" : "生产已关闭（加速资源阶段）");
+            return false;
+        }
+        if (Time.time < cardCdUntil[cardIndex])
+        {
+            if (ui != null) ui.ShowMessage("该卡槽冷却中 " + CardCdRemaining(cardIndex).ToString("F1") + "s");
+            return false;
+        }
+
+        var deployType = RTUI.CardTypes[cardIndex];
+
+        Vector2 MousePosition = Camera.main.ScreenToWorldPoint(screenPos);
+        RaycastHit2D hit = Physics2D.Raycast(MousePosition, Vector2.zero);
+
+        // ★放宽拖放容差：优先用物理命中的精确位置；没命中棋盘格时
+        //   直接用鼠标世界坐标反算最近格（棋盘上任意一点都能吸附到格子）
+        Vector2 samplePos = MousePosition;
+        if (hit.collider != null) samplePos = hit.point;
+
+        Vector3 localTargetPos = ChessBoardTransform.InverseTransformPoint(samplePos);
+        int targetLogX = ToolManager.ChangeToLineX(localTargetPos.x);
+        int targetLogY = ToolManager.ChangeToLineY(localTargetPos.y);
+        if (targetLogX < 0 || targetLogX > 8 || targetLogY < 0 || targetLogY > 9)
+        {
+            if (ui != null) ui.ShowMessage("目标坐标越界");
+            return false;
+        }
+
+        // 己方半场（红方：行 0~4）
+        if (targetLogY > 4)
+        {
+            if (ui != null) ui.ShowMessage("只能部署到己方半场（红方下半区）");
+            return false;
+        }
+
+        // 空格检查
+        if (ToolManager.GetChessId(targetLogX, targetLogY) != -1)
+        {
+            if (ui != null) ui.ShowMessage("目标格已有棋子");
+            return false;
+        }
+
+        // 车/马/炮 每局合计限产（RTConfig.MajorRedeployLimit）
+        bool isMajor = deployType == ChessManager.Chess.ChessType.车 ||
+                       deployType == ChessManager.Chess.ChessType.马 ||
+                       deployType == ChessManager.Chess.ChessType.炮;
+        if (isMajor && majorSpawnUsed >= RTConfig.MajorRedeployLimit)
+        {
+            if (ui != null) ui.ShowMessage("车马炮每局最多部署 " + RTConfig.MajorRedeployLimit + " 次");
+            return false;
+        }
+
+        // 费用 = RTConfig.CostOf(棋子类型)：车16 马10 炮12 象6 士6 卒4（调平衡改 RTConfig）
+        float cost = RTConfig.CostOf(deployType);
+        if (redRes < cost)
+        {
+            if (ui != null) ui.ShowMessage("军饷不足（" + deployType + "需要 " + cost + "）");
+            return false;
+        }
+
+        // 扣军饷 + 生成新棋子
+        redRes -= cost;
+        if (ui != null) ui.UpdateRes(redRes, blackRes);
+        SpawnRedPiece(deployType, targetLogX, targetLogY);
+        if (isMajor) majorSpawnUsed++;
+
+        // 卡槽 CD（随阶段 60/30/90，RTConfig.DeployCdT*）+ 新棋子部署 CD（灰→亮渐变动画）
+        float cardCd = CardDeployCd();
+        cardCdUntil[cardIndex] = Time.time + cardCd;
+        cardCdTotal[cardIndex] = cardCd;
+
+        AudioManager.PlaySfx("join");
+        if (ui != null) ui.ShowMessage("部署完成（-" + cost + " 军饷）");
+        Debug.Log($"[RT] 部署: 新{deployType}(id{nextExtraId - 1}) → ({targetLogX},{targetLogY})，扣军饷 {cost}");
+        return true;
+    }
+
+    /// <summary>
+    /// 在落点生成一枚新的红方棋子：
+    /// 1. 用 ChessManager 的红方预制体实例化表现对象（tag=红棋，可正常点击选中）；
+    /// 2. ChessManager.ChessArray 动态扩容，追加新 Chess（id 32+）；
+    /// 3. 新棋子进入部署 CD（由最暗到亮的渐亮动画）。
+    /// </summary>
+    private void SpawnRedPiece(ChessManager.Chess.ChessType type, int tx, int ty)
+    {
+        GameObject prefab = type switch
+        {
+            ChessManager.Chess.ChessType.车 => cm.红车,
+            ChessManager.Chess.ChessType.马 => cm.红马,
+            ChessManager.Chess.ChessType.炮 => cm.红炮,
+            ChessManager.Chess.ChessType.象 => cm.红相,
+            ChessManager.Chess.ChessType.士 => cm.红士,
+            ChessManager.Chess.ChessType.卒 => cm.红兵,
+            _ => null,
+        };
+        if (prefab == null)
+        {
+            Debug.LogError("[RT] 找不到红方棋子预制体，无法部署");
+            return;
+        }
+
+        GameObject obj = Instantiate(prefab);
+        obj.transform.SetParent(ChessBoardTransform, false);
+        obj.transform.localScale = new Vector3(0.5f, 0.5f, 1f);
+        obj.tag = "红棋";
+        // ★与 ChessManager.Init 同款：排序层级 1，保证在棋盘图层之上
+        var srNew = obj.GetComponentInChildren<SpriteRenderer>();
+        if (srNew != null) srNew.sortingOrder = 1;
+
+        float px = ToolManager.ChangeBackX(tx);
+        float py = ToolManager.ChangeBackY(ty);
+        obj.transform.position = ChessBoardTransform.TransformPoint(new Vector3(px, py, -2f));
+
+        // ChessArray 动态扩容（RTMoveGen/选中/点击等全部按 Length 动态读取）
+        ChessManager.Chess[] oldArr = ChessManager.ChessArray;
+        int newId = oldArr.Length;
+        var chess = new ChessManager.Chess(newId, true, px, py, type, false)
+        {
+            Obj = obj
+        };
+        var newArr = new ChessManager.Chess[oldArr.Length + 1];
+        for (int i = 0; i < oldArr.Length; i++) newArr[i] = oldArr[i];
+        newArr[newId] = chess;
+        ChessManager.ChessArray = newArr;
+        nextExtraId++;
+
+        // 新棋子进入部署 CD（灰→亮）
+        pieceCdStart[newId] = Time.time;
+        pieceCdUntil[newId] = Time.time + RTConfig.RedeployMoveCd;
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★护驾（卫功能并入仕后的仕职责）：吃将时守方还有活仕 →
+    //    离将帅曼哈顿距离最近的仕代替将帅阵亡（同距取小 id，保证确定性）；
+    //    攻击取消、将帅存活；仕全部阵亡后吃将才真正结算。
+    // ════════════════════════════════════════════════════════════════
+    private int FindNearestLiveAdvisor(bool defenderRed, ChessManager.Chess king)
+    {
+        int kx = ToolManager.ChangeToLineX(king.Vec_X);
+        int ky = ToolManager.ChangeToLineY(king.Vec_Y);
+        int best = -1, bestDist = int.MaxValue;
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
+        {
+            var c = ChessManager.ChessArray[i];
+            if (c == null || c.Is_Dead || c.Is_Red != defenderRed || c.Type != ChessManager.Chess.ChessType.士)
+                continue;
+            int x = ToolManager.ChangeToLineX(c.Vec_X);
+            int y = ToolManager.ChangeToLineY(c.Vec_Y);
+            if (x < 0 || x > 8 || y < 0 || y > 9) continue;
+            int d = Mathf.Abs(x - kx) + Mathf.Abs(y - ky);
+            if (d < bestDist || (d == bestDist && best != -1 && i < best))
+            {
+                bestDist = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  正计时 + 阶段提示（基于原版多人倒计时改造：无滑条、改为正计时）
+    //  阶段时间点取自 RTConfig，与 EX 设计的阶段划分一致。
+    //  文本更新委托给 RTUI（★2026-11-21 UI 逻辑收编进 RTUI）。
+    // ════════════════════════════════════════════════════════════════
+    private void UpdatePhaseUI(bool force)
+    {
+        float elapsed = Time.time - gameStartTime;
+
+        // 阶段判定
+        int phase;
+        if (elapsed >= RTConfig.TimeLimit) phase = 5;       // 20min 材料结算
+        else if (elapsed >= RTConfig.T4Start) phase = 4;    // 15min 禁止部署
+        else if (elapsed >= RTConfig.T3Start) phase = 3;    // 10min 部署CD减缓
+        else if (elapsed >= RTConfig.T2Start) phase = 2;    // 5min 加速资源
+        else if (elapsed >= RTConfig.T1Start) phase = 1;    // 90s 部署解锁
+        else phase = 0;                                     // 开局
+        currentPhase = phase;
+
+        // 阶段提示：进入新阶段时通知 RTUI
+        if (phase != lastPhase || force)
+        {
+            bool entered = lastPhase >= 0 && phase > lastPhase;
+            lastPhase = phase;
+            if (ui != null) ui.UpdatePhase(phase);
+            if (entered) AudioManager.PlaySfx("join");   // 进入新阶段提示音
+        }
+
+        // 正计时（每秒刷新一次，避免每帧字符串 GC）+ 军饷显示推送
+        int sec = Mathf.FloorToInt(elapsed);
+        if (sec != lastShownSecond || force)
+        {
+            lastShownSecond = sec;
+            if (ui != null)
+            {
+                ui.UpdateTimer(sec);
+                ui.UpdateRes(redRes, blackRes);
+            }
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  胜负结算（与 选择象棋.CheckGameOver 相同：将帅被吃即结束）
+    // ════════════════════════════════════════════════════════════════
+    private void CheckGameOver()
+    {
+        if (gameOver) return;
+
+        int redKingId = -1, blackKingId = -1;
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
+        {
+            if (ChessManager.ChessArray[i] == null) continue;
+            if (ChessManager.ChessArray[i].Type == ChessManager.Chess.ChessType.帅)
+            {
+                if (ChessManager.ChessArray[i].Is_Red) redKingId = i;
+                else blackKingId = i;
+            }
+        }
+
+        if (redKingId != -1 && ChessManager.ChessArray[redKingId].Is_Dead)
+            TriggerGameOver(2, 1, "红帅被吃");
+        else if (blackKingId != -1 && ChessManager.ChessArray[blackKingId].Is_Dead)
+            TriggerGameOver(1, 1, "黑将被吃");
+    }
+
+    private void TriggerGameOver(int winner, int reason, string msg)
+    {
+        if (gameOver) return;
+        gameOver = true;
+        Debug.Log($"[RT] 游戏结束: winner={winner}, reason={reason}, msg={msg}");
+
+        // 交给死亡检查处理结算界面（ShowResult 内部播放胜负音效）
+        死亡检查 dc = FindObjectOfType<死亡检查>();
+        if (dc != null) dc.ShowResult(winner);
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  将军提示音（与 选择象棋.PlayCheckSoundIfCheck 相同，纯音效不影响规则）
+    // ════════════════════════════════════════════════════════════════
+    private void PlayCheckSoundIfCheck(bool moverIsRed)
+    {
+        // 1. 找对方的将/帅
+        ChessManager.Chess enemyKing = null;
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
+        {
+            var c = ChessManager.ChessArray[i];
+            if (c != null && !c.Is_Dead && c.Is_Red != moverIsRed &&
+                c.Type == ChessManager.Chess.ChessType.帅)
+            {
+                enemyKing = c;
+                break;
+            }
+        }
+        if (enemyKing == null) return;   // 对方王已没了=游戏结束，不响
+
+        // 2. 对方王的逻辑坐标（规则检测用逻辑坐标，注意参数顺序是 Y 在前）
+        int kingLogX = ToolManager.ChangeToLineX(enemyKing.Vec_X);
+        int kingLogY = ToolManager.ChangeToLineY(enemyKing.Vec_Y);
+
+        // 3. 遍历走棋方的车马炮卒
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
+        {
+            var c = ChessManager.ChessArray[i];
+            if (c == null || c.Is_Dead || c.Is_Red != moverIsRed) continue;
+
+            bool canAttack = false;
+            switch (c.Type)
+            {
+                case ChessManager.Chess.ChessType.车:
+                    canAttack = 规则检测.车(c.Id, kingLogY, kingLogX, enemyKing.Id); break;
+                case ChessManager.Chess.ChessType.马:
+                    canAttack = 规则检测.马(c.Id, kingLogY, kingLogX, enemyKing.Id); break;
+                case ChessManager.Chess.ChessType.炮:
+                    canAttack = 规则检测.炮(c.Id, kingLogY, kingLogX, enemyKing.Id); break;
+                case ChessManager.Chess.ChessType.卒:
+                    canAttack = 规则检测.兵(c.Id, kingLogY, kingLogX, enemyKing.Id); break;
+            }
+            if (canAttack)
+            {
+                AudioManager.PlaySfx("check");
+                return;   // 一声就够
+            }
+        }
+    }
+}

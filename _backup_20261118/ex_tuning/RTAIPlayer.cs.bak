@@ -1,0 +1,169 @@
+/* ════════════════════════════════════════════════════════════════════
+ *  RTAIPlayer.cs — EX 模式黑方 AI（单机 MVP）
+ *
+ *  与回合制 AI（EasyAI/NormalAI/HardAI）的区别：
+ *  - 实时决策：每隔 interval 秒决策一次，每次只走一步（受军饷/CD 约束）。
+ *  - 评估在 RTUnit 列表上做轻量模拟（材料 + 兵推进 + 护驾储备 + 对手吃子威胁），
+ *    不经过 ChessEvaluator（后者只认 ChessArray 的 32 子，看不到卫）。
+ *  - 难度 = 决策间隔 + 随机度 + 威胁权重 + 是否会生产卫：
+ *      Easy:    1.3s，纯随机（略偏吃子），不看威胁
+ *      Normal:  0.8s，静态最优，10% 随机，不看威胁
+ *      Hard:    0.6s，静态最优 + 威胁惩罚，会生产卫
+ *      Lunatic: 0.45s，同 Hard 但威胁权重更高、无随机、更积极生产卫
+ * ════════════════════════════════════════════════════════════════════ */
+using System.Collections.Generic;
+using UnityEngine;
+
+public class RTAIPlayer
+{
+    private readonly RTGameController g;
+    private readonly string difficulty;
+
+    private float interval;
+    private float randomness;      // 0~1，越大越爱走次优步
+    private float threatWeight;    // 对手吃子威胁的惩罚权重
+    private float produceChance;   // 每次决策时生产卫的概率（资源充足时）
+    private float nextThink;
+
+    public RTAIPlayer(RTGameController game, string diff)
+    {
+        g = game;
+        difficulty = diff;
+        switch (diff)
+        {
+            case "Easy":
+                interval = 1.3f; randomness = 0.9f; threatWeight = 0f; produceChance = 0f;
+                break;
+            case "Hard":
+                interval = 0.6f; randomness = 0.05f; threatWeight = 0.7f; produceChance = 0.35f;
+                break;
+            case "Lunatic":
+                interval = 0.45f; randomness = 0f; threatWeight = 0.85f; produceChance = 0.5f;
+                break;
+            default:   // Normal
+                interval = 0.8f; randomness = 0.1f; threatWeight = 0f; produceChance = 0.15f;
+                break;
+        }
+        nextThink = Time.time + 1f;
+    }
+
+    public void Tick()
+    {
+        float now = Time.time;
+
+        // 生产卫（仅 0~5 分钟窗口内；Easy 不产）
+        if (produceChance > 0f && g.Elapsed < RTConfig.T2Start && Random.value < produceChance)
+            g.AIProduceGuard();
+
+        if (now < nextThink) return;
+        nextThink = now + interval;
+
+        TryMove();
+    }
+
+    private void TryMove()
+    {
+        List<RTUnit> units = g.Units;
+        List<Candidate> cands = new List<Candidate>();
+
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead || u.IsRed) continue;
+            if (!g.BlackCdReady(u.Id)) continue;
+            float cost = RTConfig.CostOf(u.Type);
+            if (cost > g.BlackRes) continue;
+
+            foreach (Vector2Int t in RTMoveGen.Targets(units, u))
+                cands.Add(new Candidate { unit = u, tx = t.x, ty = t.y });
+        }
+
+        if (cands.Count == 0) return;
+
+        // 打分：模拟 → 黑方视角评估 − 对手吃子威胁 → 撤销
+        foreach (Candidate c in cands)
+        {
+            RTUnit victim = RTMoveGen.At(units, c.tx, c.ty);
+            bool victimDead = false;
+            int ox = c.unit.X, oy = c.unit.Y;
+
+            c.unit.X = c.tx; c.unit.Y = c.ty;
+            if (victim != null)
+            {
+                victimDead = victim.Dead;
+                victim.Dead = true;
+            }
+
+            float score = StaticEval(units) - threatWeight * BestEnemyCapture(units);
+
+            c.unit.X = ox; c.unit.Y = oy;
+            if (victim != null) victim.Dead = victimDead;
+
+            // 吃将单独加分（必胜路径，护驾另算）
+            if (victim != null && victim.Type == ChessManager.Chess.ChessType.帅)
+                score += 100000f;
+
+            c.score = score;
+        }
+
+        cands.Sort((a, b) => b.score.CompareTo(a.score));
+
+        Candidate pick = cands[0];
+        if (cands.Count > 1 && Random.value < randomness)
+            pick = cands[Random.Range(0, Mathf.Min(cands.Count, 4))];
+
+        g.ExecuteMove(pick.unit.Id, pick.tx, pick.ty, false);
+    }
+
+    private class Candidate
+    {
+        public RTUnit unit;
+        public int tx, ty;
+        public float score;
+    }
+
+    /// <summary>黑方视角静态评估：材料 + 兵推进 + 护驾储备 + 过河主力加成。</summary>
+    private float StaticEval(List<RTUnit> units)
+    {
+        float s = 0f;
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead) continue;
+            float v = u.IsGuard ? RTConfig.GuardValue : RTConfig.ValueOf(u.Type);
+            float sign = u.IsRed ? -1f : 1f;
+            s += sign * v;
+
+            // 黑卒推进（y 越小越深入红方阵地）
+            if (u.Type == ChessManager.Chess.ChessType.卒 && !u.IsRed && u.Y < 6)
+                s += (6 - u.Y) * 8f;
+            // 红兵推进（威胁黑方）
+            if (u.Type == ChessManager.Chess.ChessType.卒 && u.IsRed && u.Y > 3)
+                s -= (u.Y - 3) * 8f;
+            // 黑方主力过河压制
+            if (!u.IsRed && (u.Type == ChessManager.Chess.ChessType.车 ||
+                             u.Type == ChessManager.Chess.ChessType.炮) && u.Y <= 4)
+                s += 15f;
+            // 护驾储备价值
+            if (u.Type == ChessManager.Chess.ChessType.士)
+                s += sign * 60f;
+        }
+        return s;
+    }
+
+    /// <summary>模拟局面中红方下一步能吃到的最大价值（不考虑红方 CD，按最坏情况估计）。</summary>
+    private float BestEnemyCapture(List<RTUnit> units)
+    {
+        float best = 0f;
+        foreach (RTUnit u in units)
+        {
+            if (u.Dead || !u.IsRed) continue;
+            foreach (Vector2Int t in RTMoveGen.Targets(units, u))
+            {
+                RTUnit victim = RTMoveGen.At(units, t.x, t.y);
+                if (victim == null) continue;
+                float v = victim.IsGuard ? RTConfig.GuardValue : RTConfig.ValueOf(victim.Type);
+                if (v > best) best = v;
+            }
+        }
+        return best;
+    }
+}

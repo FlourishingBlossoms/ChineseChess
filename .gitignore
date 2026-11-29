@@ -74,7 +74,7 @@ StyleCopReport.xml
 *_p.c
 *_h.h
 *.ilk
-*.meta
+# *.meta — 不要 ignore！（Unity 的 .meta 文件包含 GUID，必须提交）
 *.obj
 *.iobj
 *.pch
@@ -364,12 +364,23 @@ FodyWeavers.xsd
 
 # Unity 自动生成的目录和文件（必须排除，否则仓库臃肿）
 Library/
+Temp/
 obj/
 Packages/
 Logs/
 UserSettings/
-*.meta
+Save/
 
 # 其他不需要提交的文件
 *.exe
 *.dll
+
+# 游戏运行必需的第三方 DLL（忽略 *.dll 后手动放行，否则克隆下来编不过）
+!Assets/Plugins/**/*.dll
+
+# Visual Studio 生成的工程文件（不提交，克隆后由 Unity 重新生成）
+*.csproj
+*.sln
+
+# LLM API Key（本地配置，绝对不要提交到 GitHub）
+/Assets/StreamingAssets/llm_config.json

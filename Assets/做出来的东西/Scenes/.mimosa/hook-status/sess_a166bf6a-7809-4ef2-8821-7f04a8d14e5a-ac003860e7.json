@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-11-28T13:02:33.640Z",
+  "sessionId": "sess_a166bf6a-7809-4ef2-8821-7f04a8d14e5a",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "EX模式游戏界面.unity",
+  "outcome": "clear",
+  "coverage": "complete",
+  "findingCount": 0,
+  "durationMs": 10,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}

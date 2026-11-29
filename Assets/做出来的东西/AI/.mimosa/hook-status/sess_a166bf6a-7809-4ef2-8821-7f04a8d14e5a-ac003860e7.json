@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-11-28T04:43:12.117Z",
+  "sessionId": "sess_a166bf6a-7809-4ef2-8821-7f04a8d14e5a",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "E:\\大创项目\\大创项目\\项目内容\\Chiness Chess\\Assets\\做出来的东西\\EX模式\\RTGameController.cs",
+  "outcome": "inconclusive",
+  "coverage": "partial",
+  "findingCount": 0,
+  "durationMs": 11,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}
