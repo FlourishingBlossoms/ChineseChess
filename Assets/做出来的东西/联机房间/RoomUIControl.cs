@@ -60,6 +60,22 @@ public class RoomUIControl : MonoBehaviour
     public TMP_Text 操作提示Text;
     private Coroutine 操作提示协程;
 
+    // ★2026-11-30 房间配置面板（UI 全部在 Editor 制作并接线，禁止代码生成 UI）：
+    //   流程：点击"创建房间" → OpenConfigPanel() 显示配置面板 → 确认后按配置创建。
+    //   接线清单见 Docs/EX模式联机_设计讲解.md 第13节。
+    [Header("★2026-11-30 房间配置面板（Editor制作接线）")]
+    public GameObject 房间配置面板;          // 面板根节点
+    public TMP_Text 配置模式文本;            // 显示当前所选模式
+    public Button 经典模式按钮;              // 选"经典回合制"
+    public Button EX模式按钮;                // 选"EX实时对战"
+    public Toggle 填充人机开关;              // 对手未加入时允许房主与AI开局（EX联机用）
+    public Toggle 允许悔棋开关;              // 是否允许悔棋（经典模式用，预留）
+    public Button 邀请好友按钮;              // 占位按钮：点击提示"待完成"
+    public Button 确认创建按钮;              // 按当前配置创建房间
+    public Button 配置返回按钮;              // 返回多人操作/列表（不创建）
+    private int configSelectedMode = 0;      // 0=经典 1=EX
+    private bool configPanelWired = false;
+
     // ★新增：刷新按钮（通过 SetRefreshButton 设置）
     private Button 刷新按钮;
 
@@ -296,7 +312,10 @@ public class RoomUIControl : MonoBehaviour
         }
     }
 
-    /// <summary>创建房间</summary>
+    /// <summary>
+    /// 创建房间（★2026-11-30 改流：点击"创建房间"先进入房间配置面板，
+    /// 在面板中选模式/填充人机/允许悔棋，点"确认创建"才真正创建）
+    /// </summary>
     public void CreateRoom()
     {
         // ★v4.3：登录态校验
@@ -306,26 +325,89 @@ public class RoomUIControl : MonoBehaviour
             return;
         }
 
+        OpenConfigPanel();
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★2026-11-30 房间配置面板逻辑（UI 由 Editor 制作并接线，这里只挂逻辑）
+    // ════════════════════════════════════════════════════════════════
+
+    /// <summary>打开房间配置面板（隐藏 操作/列表/等待 三个面板）</summary>
+    public void OpenConfigPanel()
+    {
+        WireConfigPanel();
+        ShowPanel(null);                        // 隐藏操作/列表/等待
+        if (房间配置面板 != null) 房间配置面板.SetActive(true);
+        UpdateConfigUI();
+        Debug.Log("[RoomUIControl] 进入房间配置面板");
+    }
+
+    /// <summary>接线配置面板按钮（幂等；UI 对象由 Editor 制作，未接线时只记日志跳过）</summary>
+    private void WireConfigPanel()
+    {
+        if (configPanelWired) return;
+        configPanelWired = true;
+        if (经典模式按钮 != null) 经典模式按钮.onClick.AddListener(OnConfigModeClassic);
+        if (EX模式按钮 != null) EX模式按钮.onClick.AddListener(OnConfigModeEX);
+        if (邀请好友按钮 != null) 邀请好友按钮.onClick.AddListener(OnInviteFriends);
+        if (确认创建按钮 != null) 确认创建按钮.onClick.AddListener(OnConfirmCreateRoom);
+        if (配置返回按钮 != null) 配置返回按钮.onClick.AddListener(OnConfigBack);
+        Debug.Log("[RoomUIControl] 房间配置面板按钮已接线");
+    }
+
+    private void OnConfigModeClassic() { configSelectedMode = 0; UpdateConfigUI(); }
+
+    private void OnConfigModeEX() { configSelectedMode = 1; UpdateConfigUI(); }
+
+    private void OnInviteFriends()
+    {
+        ShowOperationHint("邀请好友功能开发中，敬请期待");
+        Debug.Log("[RoomUIControl] 邀请好友：待完成功能");
+    }
+
+    /// <summary>刷新配置面板显示（模式文本 + 按钮"当前选中态"）</summary>
+    private void UpdateConfigUI()
+    {
+        if (配置模式文本 != null)
+            配置模式文本.text = configSelectedMode == 1 ? "当前模式：EX实时对战" : "当前模式：经典回合制";
+        // 用 interactable 反映选中态：选中的按钮变灰不可点，另一个可点
+        if (经典模式按钮 != null) 经典模式按钮.interactable = configSelectedMode != 0;
+        if (EX模式按钮 != null) EX模式按钮.interactable = configSelectedMode != 1;
+    }
+
+    /// <summary>确认创建：收集配置 → SendCreateRoom（走原响应流程进等待面板）</summary>
+    private void OnConfirmCreateRoom()
+    {
         string roomName = "";
         if (房间名输入框 != null && !string.IsNullOrEmpty(房间名输入框.text))
-        {
             roomName = 房间名输入框.text;
-        }
         else
-        {
             roomName = LoginUIControl.CurrentAccount + "的房间";
-        }
+
+        bool fillAI = 填充人机开关 != null && 填充人机开关.isOn;
+        bool allowUndo = 允许悔棋开关 != null && 允许悔棋开关.isOn;
+
+        if (房间配置面板 != null) 房间配置面板.SetActive(false);
+        ShowPanel(房间操作面板);
 
         EnsureRoomRequest();
         if (roomRequest != null)
         {
-            roomRequest.SendCreateRoom(roomName);
-            Debug.Log("[RoomUIControl] 正在创建房间: " + roomName);
+            roomRequest.SendCreateRoom(roomName, configSelectedMode, fillAI, allowUndo);
+            Debug.Log($"[RoomUIControl] 按配置创建房间: {roomName} mode={configSelectedMode} fillAI={fillAI} allowUndo={allowUndo}");
         }
         else
         {
-            Debug.LogError("[RoomUIControl] CreateRoom 失败: roomRequest 为 null！");
+            Debug.LogError("[RoomUIControl] OnConfirmCreateRoom 失败: roomRequest 为 null！");
         }
+    }
+
+    /// <summary>返回多人操作/列表（不创建）</summary>
+    private void OnConfigBack()
+    {
+        if (房间配置面板 != null) 房间配置面板.SetActive(false);
+        ShowPanel(房间操作面板);
+        ShowOperationHint("已取消创建房间");
     }
 
     /// <summary>离开房间（本地主动触发）</summary>

@@ -95,8 +95,11 @@ public class RoomRequest : BaseRequest
     //  发送请求方法
     // ════════════════════════════════════════════════════════════════
 
-    /// <summary>创建房间</summary>
-    public void SendCreateRoom(string roomName)
+    /// <summary>
+    /// 创建房间（★2026-11-30 带房间配置：mode 0=经典 1=EX实时对战；
+    /// fillAI=对手未加入时允许房主与AI开局；allowUndo=是否允许悔棋，经典模式用）
+    /// </summary>
+    public void SendCreateRoom(string roomName, int mode = 0, bool fillAI = false, bool allowUndo = false)
     {
         // ★v4.1：登录态校验
         if (!CheckLoginState("SendCreateRoom")) return;
@@ -111,11 +114,14 @@ public class RoomRequest : BaseRequest
         {
             RoomName = roomName,
             HostName = LoginUIControl.CurrentAccount,
-            HostId = LoginUIControl.CurrentUserId
+            HostId = LoginUIControl.CurrentUserId,
+            Mode = mode,          // ★2026-11-30 房间配置
+            FillAi = fillAI,
+            AllowUndo = allowUndo
         };
         pack.Roompack = room;
 
-        Debug.Log($"[RoomRequest] SendCreateRoom: roomName={roomName}, HostId={LoginUIControl.CurrentUserId}, HostName={LoginUIControl.CurrentAccount}");
+        Debug.Log($"[RoomRequest] SendCreateRoom: roomName={roomName}, mode={mode}, fillAI={fillAI}, allowUndo={allowUndo}, HostId={LoginUIControl.CurrentUserId}");
         SendPack(pack);
     }
 

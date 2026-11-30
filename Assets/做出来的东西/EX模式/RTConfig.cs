@@ -6,10 +6,12 @@
 public static class RTConfig
 {
     // ---------- 军饷 ----------
+    // ★2026-11-30：军饷收入改为"按秒入账"（每满一整秒一次性加当秒速率），
+    //   不再逐帧累加——单机与联机（按统一时钟推导）天然一致。
     public const float StartResource = 30f;
     public const float ResourceCap = 120f;
-    public const float IncomeT0 = 2f;    // 0 ~ 90 秒
-    public const float IncomeT1 = 3f;    // 90 秒 ~ 5 分钟
+    public const float IncomeT0 = 2f;    // 0 ~ 45 秒
+    public const float IncomeT1 = 3f;    // 45 秒 ~ 5 分钟
     public const float IncomeT2 = 5f;    // 5 分钟后（加速资源模式）
     public const float CaptureBountyRatio = 0.4f;   // 吃子赏金 = 被吃子走子成本 × 40%
 
@@ -34,7 +36,8 @@ public static class RTConfig
     public const float MoveAnimTime = 0.15f;
 
     // ---------- 时间阶段（秒） ----------
-    public const float T1Start = 90f;     // 重新部署解锁
+    // ★2026-11-30：部署解锁提前到 45 秒（原 90 秒）
+    public const float T1Start = 45f;     // 重新部署解锁
     public const float T2Start = 300f;    // 5 分钟：加速资源 + 生产仕关闭
     public const float T3Start = 600f;    // 10 分钟：部署 CD 减缓
     public const float T4Start = 900f;    // 15 分钟：部署完全禁止
@@ -46,8 +49,8 @@ public static class RTConfig
     public const float DeployCdT3 = 90f;
 
     // ---------- 重新部署 ----------
+    // ★2026-11-30：取消车/马/炮每局限产（原 MajorRedeployLimit=3），只受卡槽CD与军饷约束
     public const float RedeployCost = 35f;
-    public const int MajorRedeployLimit = 3;    // 车/马/炮 每局合计次数
     public const float RedeployMoveCd = 2f;     // 部署后该棋子走子 CD
 
     // ---------- 生产仕（★2026-11-21 卫并入仕：九宫内花军饷生产一个普通仕） ----------
@@ -60,7 +63,7 @@ public static class RTConfig
     //   1) 走子 CD 改为“每类棋子每方共用一个计时”（见 RTGameController.CdKey）
     //   2) 每一种棋子的 CD 全部上调，整体节奏放慢
     public const float CostPawn = 4f;    public const float CdPawn = 2.0f;
-    public const float CostAdvisor = 6f; public const float CdAdvisor = 3.0f;   // 仕（含生产出来的仕，同一 CD 类）
+    public const float CostAdvisor = 6f; public const float CdAdvisor = 1.0f;   // ★2026-11-30：仕CD大幅缩短（原3.0s）
     public const float CostElephant = 6f; public const float CdElephant = 3.0f; // 象
     public const float CostHorse = 10f;  public const float CdHorse = 4.5f;
     public const float CostCannon = 12f; public const float CdCannon = 5.5f;

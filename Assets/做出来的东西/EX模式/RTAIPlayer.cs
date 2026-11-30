@@ -16,8 +16,8 @@
  *  2. 打分 = StaticEval（材料 + 兵推进 + 护驾储备 + 主力过河）
  *           − threatWeight × BestEnemyCapture（红方下一步白吃的最大价值）；
  *     吃无护驾的红帅 = 材料分直接 +10000（必胜路径自然排到第一）；
- *     吃有护驾的红帅 = 按护驾规则模拟为"最近的仕代死、攻击取消"，
- *     与 RTGameController 的实际行为一致。
+ *     吃有护驾的红帅 = 按护驾规则（2026-11-30 同归于尽版）模拟为
+ *     "最近的仕与来犯者一起阵亡"，与 RTGameController 的实际行为一致。
  *  3. ★基本盘：走完后黑将无活仕护驾且红方一步可达 → 一票否决。EX 允许
  *     弃将，但把将白送给对面不属于"低难度"，属于 BUG，所以四个难度都过滤；
  *     全部候选都送将时才保留原候选（已是必死局）。
@@ -28,8 +28,8 @@
  *       Hard:    4.2s，威胁惩罚 + 5% 随机，35% 概率部署
  *       Lunatic: 3.6s，更高威胁权重、零随机、50% 概率部署
  *  5. 部署（黑方也吃 EX 资源规则）：与红方一致——阶段 1~3 可部署、入口
- *     门槛 RedeployCost、实际扣 CostOf、车马炮共享 MajorRedeployLimit 限产、
- *     卡槽 CD 用 CardDeployCd；优先补仕（活仕 < 2）→ 车马炮 → 象/卒；
+ *     门槛 RedeployCost、实际扣 CostOf、卡槽 CD 用 CardDeployCd
+ *     （2026-11-30 起车/马/炮不限产）；优先补仕（活仕 < 2）→ 车马炮 → 象/卒；
  *     落点按棋子类型偏好（仕→九宫、卒→前沿、车马炮→腹地、象→黑半场）。
  *
  *  节奏控制（RTConfig）：AI 全局行动冷却 AiActionCd（3s）+
@@ -153,18 +153,21 @@ public class RTAIPlayer
         int ox = c.unit.X, oy = c.unit.Y;
         bool victimWasDead = victim != null && victim.Dead;
 
-        // ★护驾：吃将时守方有活仕 → 最近的仕代死、攻击取消（与控制器行为一致），
-        //   模拟为"攻击方原地不动，仕阵亡"。
+        // ★2026-11-30 规则：护驾同归于尽——吃将时守方有活仕 →
+        //   最近的仕与来犯者一起阵亡、将帅存活（模拟与控制器行为一致）。
         if (victim != null && victim.Type == ChessManager.Chess.ChessType.帅)
         {
             RTUnit guard = NearestLiveAdvisor(units, true, victim);
             if (guard != null)
             {
                 bool guardWasDead = guard.Dead;
+                bool unitWasDead = c.unit.Dead;
                 guard.Dead = true;
+                c.unit.Dead = true;
                 float guardScore = StaticEval(units) - threatWeight * BestEnemyCapture(units);
-                c.givesKing = KingHanging(units);   // 仕代死后黑将是否仍暴露
+                c.givesKing = KingHanging(units);   // 双亡后黑将是否仍暴露
                 guard.Dead = guardWasDead;
+                c.unit.Dead = unitWasDead;
                 return guardScore;
             }
         }
@@ -209,8 +212,7 @@ public class RTAIPlayer
             ChessManager.Chess.ChessType type = RTUI.CardTypes[card];
             bool isMajor = type == ChessManager.Chess.ChessType.车 ||
                            type == ChessManager.Chess.ChessType.马 ||
-                           type == ChessManager.Chess.ChessType.炮;
-            if (isMajor && g.BlackMajorLeft <= 0) continue;
+                           type == ChessManager.Chess.ChessType.炮;   // 仅用于日志/优先级，不限产（2026-11-30）
             if (RTConfig.CostOf(type) > g.BlackRes) continue;
 
             Vector2Int sq = PickDeploySquare(units, type);

@@ -1,0 +1,128 @@
+syntax = "proto3";
+package SocketGameProtocol;
+
+enum RequestCode{
+  RequestNone=0;
+  User=1;
+  Room=2;
+  Game=3;              // ★新增：游戏对局
+}
+
+enum ActionCode{
+  ActionNone=0;
+  Logon=1;
+  Login=2;
+  CreateRoom=3;
+  JoinRoom=4;
+  QueryRoom=5;
+  LeaveRoom=6;
+  Ready=7;
+  StartGame=8;
+  Move=9;              // ★新增：走棋
+  GameOver=10;         // ★新增：游戏结束
+  Surrender=11;        // ★新增：投降（预留接口，暂不实现）
+  EXBegin=12;          // ★EX联机：开局下发统一时钟（T0）
+  EXSync=13;           // ★EX联机：时间同步探测（SNTP式，走现有TCP）
+  EXAction=14;         // ★EX联机：实时动作（走子/部署），服务端定序广播
+  EXEnd=15;            // ★EX联机：对局结束（吃将/断线/材料结算）
+}
+
+enum ReturnCode{
+  ReturnNone=0;
+  Success=1;
+  Fail=2;
+  NotFound=3;
+  Full=4;
+  NotReady=5;
+  AlreadyLogin=6;      // ★新增：该账号已在其他设备登录
+}
+
+message MainPack{
+  RequestCode requestcode=1;
+  ActionCode actioncode=2;
+  ReturnCode returncode=3;
+  LoginPack loginpack=4;
+  RoomPack roompack=5;
+  RoomListPack roomlistpack=6;
+  MovePack movepack=7;           // ★新增
+  GameOverPack gameoverpack=8;   // ★新增
+  EXBeginPack exbeginpack=9;     // ★EX联机
+  EXSyncPack exsyncpack=10;      // ★EX联机
+  EXActionPack exactionpack=11;  // ★EX联机
+  EXEndPack expendpack=12;       // ★EX联机
+}
+
+message LoginPack{
+  string Username=1;
+  string Password=2;
+  int32 UserId=3;
+}
+
+message RoomPack {
+  int32 room_id=1;
+  string room_name=2;
+  int32 host_id=3;
+  string host_name=4;
+  int32 guest_id=5;
+  string guest_name=6;
+  int32 status=7;
+  bool host_ready=8;
+  bool guest_ready=9;
+  int32 mode=10;        // ★2026-11-30 房间配置：0=经典回合制, 1=EX实时对战
+  bool fill_ai=11;      // ★2026-11-30 房间配置：是否填充人机（对手未加入时可用AI开局）
+  bool allow_undo=12;   // ★2026-11-30 房间配置：是否允许悔棋（经典模式用，EX无此概念）
+}
+
+message RoomListPack {
+  repeated RoomPack rooms=1;
+}
+
+// ★新增：走棋包
+message MovePack {
+  int32 from_x=1;       // 起点列(逻辑坐标)
+  int32 from_y=2;       // 起点行
+  int32 to_x=3;         // 终点列
+  int32 to_y=4;         // 终点行
+  int32 chess_id=5;     // 移动的棋子ID(0-31)
+  int32 capture_id=6;   // 被吃的棋子ID(-1=没吃)
+  int32 player_color=7; // 1=红,2=黑(冗余校验)
+}
+
+// ★新增：游戏结束包
+message GameOverPack {
+  int32 winner=1;       // 1=红胜,2=黑胜
+  int32 reason=2;       // 1=将帅被吃,2=对方投降,3=对方断线
+  string message=3;     // 可选文字描述
+}
+
+// ════════════ ★2026-11-30 EX 联机消息 ════════════
+
+// EX 开局包：统一时钟（方案A的"对表"）
+message EXBeginPack {
+  int64 server_ticks=1;   // 服务器当前时间戳（DateTime.Now.Ticks）
+  int64 start_ticks=2;    // T0 = server_ticks + 3秒倒计时，两边在 T0 同时解冻开局
+}
+
+// EX 时间同步探测（SNTP式）：客户端填 client_send_ticks 发出，
+// 服务端填 server_recv_ticks 原样回传；客户端用 t0/t1/t2/t3 算偏移与RTT
+message EXSyncPack {
+  int64 client_send_ticks=1;
+  int64 server_recv_ticks=2;
+}
+
+// EX 实时动作包（服务端定序广播，含发起者自己）
+message EXActionPack {
+  int32 seq=1;        // 服务端单调递增序号，客户端按序执行
+  int32 side=2;       // 1=红,2=黑（动作归属方）
+  int32 type=3;       // 0=走子, 1=部署
+  int32 from_id=4;    // 走子：棋子id；部署填-1
+  int32 tx=5;         // 目标列(逻辑坐标)
+  int32 ty=6;         // 目标行
+  int32 card=7;       // 部署：卡槽序号；走子填-1
+}
+
+// EX 结束包
+message EXEndPack {
+  int32 winner=1;     // 1=红胜,2=黑胜
+  int32 reason=2;     // 0=吃将,1=对方断线,2=20分钟材料结算
+}

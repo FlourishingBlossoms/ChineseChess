@@ -414,10 +414,17 @@ public class RoomWaitUIControl : MonoBehaviour
         PlayerPrefs.Save();
         Debug.Log($"[RoomWaitUIControl] 已设置: MyColor={GameFace.MyColor}, Opponent={GameFace.OpponentName}");
 
-        // 加载游戏场景（改为调用 SceneLoader 统一处理加载动画）
-        if (!string.IsNullOrEmpty(游戏场景名))
+        // ★2026-11-30：按房间配置选场景（Mode=1 → EX实时对战场景），并传递 EX 联机标记
+        bool isEXRoom = currentRoom != null && currentRoom.Mode == 1;
+        GameFace.EXMode = isEXRoom;
+        GameFace.EXFillAI = isEXRoom && currentRoom.FillAi && string.IsNullOrEmpty(currentRoom.GuestName);
+        Debug.Log($"[RoomWaitUIControl] 房间模式: {(isEXRoom ? "EX实时对战" : "经典回合制")} FillAI={GameFace.EXFillAI}");
+
+        // 加载游戏场景（EX 房间加载 EX模式游戏界面；经典房间走 Inspector 配置的场景名）
+        string sceneToLoad = isEXRoom ? "EX模式游戏界面" : 游戏场景名;
+        if (!string.IsNullOrEmpty(sceneToLoad))
         {
-            SceneLoader.LoadScene(游戏场景名);
+            SceneLoader.LoadScene(sceneToLoad);
         }
         else
         {

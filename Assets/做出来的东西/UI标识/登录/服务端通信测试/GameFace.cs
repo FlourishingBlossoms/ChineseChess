@@ -26,6 +26,11 @@ public class GameFace : MonoBehaviour
     public static string MyColor { get; set; } = "Red";
     public static string OpponentName { get; set; } = "";
 
+    // ★2026-11-30 EX 联机：由 RoomWaitUIControl 在开局倒计时后、加载场景前写入
+    //   EXMode=true 时 EX场景的 RTGameController 进入联机分支（动作走网络）
+    public static bool EXMode { get; set; } = false;
+    public static bool EXFillAI { get; set; } = false;   // 房间勾选了填充人机且对手缺席 → 黑方由房主端本地AI执子
+
     // ★修复：重连UI操作不能在后台线程直接调Unity API
     //   OnReconnectStart 由 socket/Timer 后台线程调用 → 用标志位延迟到 Update 主线程执行
     private volatile bool pendingShowReconnect = false;
