@@ -46,7 +46,8 @@ public class RTGameController : MonoBehaviour
     private float lastRedActionTime = -99f;  // 玩家最近一次行动时间（AI 出手前要等 AiResponseDelay）
     private readonly float[] blackCardCdUntil = new float[6];   // 黑方 AI 部署卡槽 CD（与红方同节奏）
 
-    [Header("EX 联机（★2026-11-30 多人实时对战：开始界面房间配置 Mode=1 时启用）")]
+    // ★EX 联机（2026-11-30 多人实时对战：开始界面房间配置 Mode=1 时启用）。
+    //   这三个是运行时状态（自动属性，不序列化到 Inspector），来源见 Awake 的 GameFace.EXMode 读取。
     public bool IsNetwork { get; private set; } = false;     // GameFace.EXMode（房间 Mode=1）
     public bool IsRedSide { get; private set; } = true;      // GameFace.MyColor（房主=红）
     public bool NetworkFillAI { get; private set; } = false; // 房间勾选填充人机且对手缺席 → 黑方由本端AI执子
