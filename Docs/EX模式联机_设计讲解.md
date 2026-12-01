@@ -326,3 +326,4 @@ RTT 局域网 50~150ms，EX 走子动画 0.15s、CD 2~8 秒，无感。要极致
 | 军饷按秒入账 | 每满一整秒一次性加当秒速率（离散事件），不再逐帧浮点累加——单机与联机推导天然一致 | RTGameController.Income 分支 |
 | EX 联机 MVP | 协议 4 消息、服务端定序广播/T0/落库、客户端联机分支、填充人机开局 | SocketGameProtocol.proto + Surver + RTGameController/EXRequest |
 | 房间配置 | RoomPack 增 mode/fill_ai/allow_undo；创建房间先过配置面板 | .proto + RoomManager/RoomController + RoomRequest/RoomUIControl |
+| 蓝将彩蛋（2026-12-01） | EX 开局按概率把黑方"将"换成蓝色皮肤：概率常量 `RTConfig.BlueGeneralChance`（**当前 1.0=100% 验证，确认后改 0.01=1%**）；资源 `Assets/Resources/蓝将.png`（原黑将金币色相 +180° 精确改色，黑字保留）；联机用 EXBegin 的 T0 做随机种子，双端结果一致 | RTConfig + RTGameController.ApplyBlueGeneralCoroutine + Resources/蓝将.png |

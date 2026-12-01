@@ -384,3 +384,8 @@ Save/
 
 # LLM API Key（本地配置，绝对不要提交到 GitHub）
 /Assets/StreamingAssets/llm_config.json
+
+# Mimosa 安全扫描器运行时状态（不提交）
+.mimosa/
+Assets/.mimosa/
+Assets/Resources/.mimosa/

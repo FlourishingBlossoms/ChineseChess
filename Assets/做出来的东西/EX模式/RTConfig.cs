@@ -35,6 +35,14 @@ public static class RTConfig
     /// <summary>走子动画时长（秒）。逻辑坐标在走子瞬间就更新，动画只影响视觉。</summary>
     public const float MoveAnimTime = 0.15f;
 
+    // ---------- ★2026-12-01 蓝将彩蛋 ----------
+    /// <summary>
+    /// EX 开局时把黑方"将"换成蓝色皮肤的概率。
+    /// ★先设 1.0f（100%）验证效果，确认后改成 0.01f（1%）。
+    /// 资源：Assets/Resources/蓝将.png（Sprite）；联机用 EXBegin 的 T0 做种子，双端同结果。
+    /// </summary>
+    public const float BlueGeneralChance = 1.0f;
+
     // ---------- 时间阶段（秒） ----------
     // ★2026-11-30：部署解锁提前到 45 秒（原 90 秒）
     public const float T1Start = 45f;     // 重新部署解锁

@@ -54,6 +54,7 @@ public class RTGameController : MonoBehaviour
     private EXRequest exRequest;                             // EX 网络请求通道（Awake 时 AddComponent）
     private bool netBeginReceived = false;                   // 已收到 EXBegin（对表完成，倒计时进行中/已开局）
     private long syncOffsetTicks = 0;                        // 服务器时钟 − 本地时钟 偏移（SNTP估算，ticks）
+    private long netStartTicks = 0;                          // EXBegin 的 T0（联机蓝将掷骰种子，双端一致）
     private int syncProbesDone = 0;                          // 已完成的探测次数
     private long bestProbeRtt = long.MaxValue;               // 最小 RTT（对应最优偏移估计）
     private int nextActionSeq = 1;                           // 期望收到的下一个动作序号
@@ -255,6 +256,9 @@ public class RTGameController : MonoBehaviour
         {
             Debug.Log("[RT] EX自由模式就绪：无AI，红黑双方由玩家操控，正计时开始");
         }
+
+        // ★2026-12-01 蓝将彩蛋：开局掷骰，命中则把黑方"将"换成蓝色皮肤
+        StartCoroutine(ApplyBlueGeneralCoroutine());
     }
 
     private void Update()
@@ -1147,6 +1151,7 @@ public class RTGameController : MonoBehaviour
     {
         if (p == null || netBeginReceived) return;
         netBeginReceived = true;
+        netStartTicks = p.StartTicks;
         double waitSeconds = (p.StartTicks - (System.DateTime.Now.Ticks + syncOffsetTicks)) / 1e7;
         if (waitSeconds < 0) waitSeconds = 0;
         gameStartTime = Time.time + (float)waitSeconds;
@@ -1239,6 +1244,74 @@ public class RTGameController : MonoBehaviour
         yield return new WaitForSeconds(0.3f);
         exRequest.SendEXBeginRequest();
         Debug.Log($"[RT][NET] 时间同步完成（{syncProbesDone} 次探测），已请求开局对表");
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★2026-12-01 蓝将彩蛋：EX 开局按概率把黑方"将"换成蓝色皮肤
+    //
+    //  概率：RTConfig.BlueGeneralChance（先 1.0 验证效果，确认后改 0.01）
+    //  资源：Assets/Resources/蓝将.png（Sprite 导入，Resources.Load 按名加载，
+    //        无需 Inspector 接线；缺失时只告警、不影响对局）
+    //  联机一致性：用 EXBegin 下发的 T0（netStartTicks）做随机种子——
+    //        两端拿到同一个 T0 → 掷骰结果必然相同；单机/人机用本地随机。
+    // ════════════════════════════════════════════════════════════════
+    private IEnumerator ApplyBlueGeneralCoroutine()
+    {
+        // 等 ChessManager 把 32 子生成出来（最多等 2 秒，避免 Awake 顺序问题）
+        float deadline = Time.time + 2f;
+        ChessManager.Chess blackKing = null;
+        while (Time.time < deadline)
+        {
+            for (int i = 0; i < ChessManager.ChessArray.Length; i++)
+            {
+                var c = ChessManager.ChessArray[i];
+                if (c != null && c.Type == ChessManager.Chess.ChessType.帅 && !c.Is_Red && !c.Is_Dead)
+                {
+                    blackKing = c;
+                    break;
+                }
+            }
+            if (blackKing != null) break;
+            yield return null;
+        }
+        if (blackKing == null)
+        {
+            Debug.LogWarning("[RT] 蓝将：找不到黑方将，跳过换肤");
+            yield break;
+        }
+
+        // 掷骰：联机（双真人）用 T0 种子保证一致；单机/填充AI用本地随机
+        float roll;
+        if (IsNetwork && !NetworkFillAI && netStartTicks != 0)
+        {
+            int seed = (int)(netStartTicks ^ (netStartTicks >> 32));
+            roll = (float)new System.Random(seed).NextDouble();
+        }
+        else
+        {
+            roll = UnityEngine.Random.value;
+        }
+
+        if (roll >= RTConfig.BlueGeneralChance)
+        {
+            Debug.Log($"[RT] 蓝将：未命中（roll={roll:F4} ≥ {RTConfig.BlueGeneralChance}）");
+            yield break;
+        }
+
+        Sprite blue = Resources.Load<Sprite>("蓝将");
+        if (blue == null)
+        {
+            Debug.LogWarning("[RT] 蓝将：Resources.Load(\"蓝将\") 失败——检查 Assets/Resources/蓝将.png 是否为 Sprite 导入");
+            yield break;
+        }
+        SpriteRenderer sr = blackKing.Obj != null ? blackKing.Obj.GetComponentInChildren<SpriteRenderer>() : null;
+        if (sr == null)
+        {
+            Debug.LogWarning("[RT] 蓝将：黑将的 SpriteRenderer 缺失，跳过换肤");
+            yield break;
+        }
+        sr.sprite = blue;
+        Debug.Log($"[RT] 蓝将：命中！（roll={roll:F4} < {RTConfig.BlueGeneralChance}）黑方\"将\"已替换为蓝色皮肤");
     }
 
     // ════════════════════════════════════════════════════════════════
