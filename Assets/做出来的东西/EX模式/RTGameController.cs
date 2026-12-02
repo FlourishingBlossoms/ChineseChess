@@ -240,11 +240,14 @@ public class RTGameController : MonoBehaviour
             StartCoroutine(NetSyncCoroutine());
         }
 
-        // ★EX 人机：默认 AI 执黑（难度取开始界面 EX 入口写入的 PlayerPrefs.Difficulty）；
+        // ★EX 人机：默认 AI 执黑（难度：联机填充AI用配置界面的下拉框选择，
+        //   单机人机用开始界面写入的 PlayerPrefs.Difficulty）；
         //   Inspector 取消勾选 AIEnabled 可回到"自由双控"模式
         if (useLocalAI)
         {
-            string diff = PlayerPrefs.GetString("Difficulty", "Normal");
+            string diff = (IsNetwork && !string.IsNullOrEmpty(GameFace.EXFillAIDifficulty))
+                ? GameFace.EXFillAIDifficulty
+                : PlayerPrefs.GetString("Difficulty", "Normal");
             aiPlayer = new RTAIPlayer(this, diff);
             Debug.Log($"[RT] {(IsNetwork ? "EX联机填充AI" : "EX人机模式")}就绪：AI 执黑，难度 {diff}");
         }

@@ -30,6 +30,7 @@ public class GameFace : MonoBehaviour
     //   EXMode=true 时 EX场景的 RTGameController 进入联机分支（动作走网络）
     public static bool EXMode { get; set; } = false;
     public static bool EXFillAI { get; set; } = false;   // 房间勾选了填充人机且对手缺席 → 黑方由房主端本地AI执子
+    public static string EXFillAIDifficulty { get; set; } = "Normal";   // ★2026-12-02 填充AI的强度（配置界面下拉框选择）
 
     // ★修复：重连UI操作不能在后台线程直接调Unity API
     //   OnReconnectStart 由 socket/Timer 后台线程调用 → 用标志位延迟到 Update 主线程执行

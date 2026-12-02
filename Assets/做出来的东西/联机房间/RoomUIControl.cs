@@ -66,14 +66,15 @@ public class RoomUIControl : MonoBehaviour
     [Header("★2026-11-30 房间配置面板（Editor制作接线）")]
     public GameObject 房间配置面板;          // 面板根节点
     public TMP_Text 配置模式文本;            // 显示当前所选模式
-    public Button 经典模式按钮;              // 选"经典回合制"
-    public Button EX模式按钮;                // 选"EX实时对战"
+    public TMP_Dropdown 模式下拉框;          // 0=经典回合制 1=EX实时对战
     public Toggle 填充人机开关;              // 对手未加入时允许房主与AI开局（EX联机用）
-    public Toggle 允许悔棋开关;              // 是否允许悔棋（经典模式用，预留）
+    public GameObject 人机强度组;            // 勾选填充人机时显示（含强度下拉框）
+    public TMP_Dropdown 人机强度下拉框;      // 简单/普通/困难/疯狂
+    public Toggle 允许悔棋开关;              // 是否允许悔棋（经典模式用；EX模式自动变灰）
     public Button 邀请好友按钮;              // 占位按钮：点击提示"待完成"
     public Button 确认创建按钮;              // 按当前配置创建房间
     public Button 配置返回按钮;              // 返回多人操作/列表（不创建）
-    private int configSelectedMode = 0;      // 0=经典 1=EX
+    private int configSelectedMode = 0;      // 0=经典 1=EX（由模式下拉框驱动，保留兼容）
     private bool configPanelWired = false;
 
     // ★新增：刷新按钮（通过 SetRefreshButton 设置）
@@ -342,22 +343,18 @@ public class RoomUIControl : MonoBehaviour
         Debug.Log("[RoomUIControl] 进入房间配置面板");
     }
 
-    /// <summary>接线配置面板按钮（幂等；UI 对象由 Editor 制作，未接线时只记日志跳过）</summary>
+    /// <summary>接线配置面板控件（幂等；UI 对象由 Editor 制作，未接线时只记日志跳过）</summary>
     private void WireConfigPanel()
     {
         if (configPanelWired) return;
         configPanelWired = true;
-        if (经典模式按钮 != null) 经典模式按钮.onClick.AddListener(OnConfigModeClassic);
-        if (EX模式按钮 != null) EX模式按钮.onClick.AddListener(OnConfigModeEX);
+        if (模式下拉框 != null) 模式下拉框.onValueChanged.AddListener(_ => UpdateConfigUI());
+        if (填充人机开关 != null) 填充人机开关.onValueChanged.AddListener(_ => UpdateConfigUI());
         if (邀请好友按钮 != null) 邀请好友按钮.onClick.AddListener(OnInviteFriends);
         if (确认创建按钮 != null) 确认创建按钮.onClick.AddListener(OnConfirmCreateRoom);
         if (配置返回按钮 != null) 配置返回按钮.onClick.AddListener(OnConfigBack);
-        Debug.Log("[RoomUIControl] 房间配置面板按钮已接线");
+        Debug.Log("[RoomUIControl] 房间配置面板控件已接线");
     }
-
-    private void OnConfigModeClassic() { configSelectedMode = 0; UpdateConfigUI(); }
-
-    private void OnConfigModeEX() { configSelectedMode = 1; UpdateConfigUI(); }
 
     private void OnInviteFriends()
     {
@@ -365,14 +362,20 @@ public class RoomUIControl : MonoBehaviour
         Debug.Log("[RoomUIControl] 邀请好友：待完成功能");
     }
 
-    /// <summary>刷新配置面板显示（模式文本 + 按钮"当前选中态"）</summary>
+    /// <summary>
+    /// 刷新配置面板显示：
+    /// 模式文本跟随下拉框；EX 模式下"允许悔棋"变灰（EX 无悔棋概念）；
+    /// 勾选"填充人机"时显示人机强度下拉框组。
+    /// </summary>
     private void UpdateConfigUI()
     {
+        int mode = 模式下拉框 != null ? 模式下拉框.value : 0;
         if (配置模式文本 != null)
-            配置模式文本.text = configSelectedMode == 1 ? "当前模式：EX实时对战" : "当前模式：经典回合制";
-        // 用 interactable 反映选中态：选中的按钮变灰不可点，另一个可点
-        if (经典模式按钮 != null) 经典模式按钮.interactable = configSelectedMode != 0;
-        if (EX模式按钮 != null) EX模式按钮.interactable = configSelectedMode != 1;
+            配置模式文本.text = mode == 1 ? "当前模式：EX实时对战" : "当前模式：经典回合制";
+        if (允许悔棋开关 != null)
+            允许悔棋开关.interactable = mode == 0;      // ★EX 模式悔棋变灰
+        if (人机强度组 != null)
+            人机强度组.SetActive(填充人机开关 != null && 填充人机开关.isOn);
     }
 
     /// <summary>确认创建：收集配置 → SendCreateRoom（走原响应流程进等待面板）</summary>
@@ -384,8 +387,17 @@ public class RoomUIControl : MonoBehaviour
         else
             roomName = LoginUIControl.CurrentAccount + "的房间";
 
+        int mode = 模式下拉框 != null ? 模式下拉框.value : 0;
         bool fillAI = 填充人机开关 != null && 填充人机开关.isOn;
-        bool allowUndo = 允许悔棋开关 != null && 允许悔棋开关.isOn;
+        bool allowUndo = 允许悔棋开关 != null && 允许悔棋开关.isOn && mode == 0;
+
+        // ★填充人机时把选中的 AI 强度带给 EX 场景（简单/普通/困难/疯狂）
+        if (人机强度下拉框 != null)
+        {
+            string[] diffMap = { "Easy", "Normal", "Hard", "Lunatic" };
+            int idx = Mathf.Clamp(人机强度下拉框.value, 0, diffMap.Length - 1);
+            GameFace.EXFillAIDifficulty = diffMap[idx];
+        }
 
         if (房间配置面板 != null) 房间配置面板.SetActive(false);
         ShowPanel(房间操作面板);
@@ -393,8 +405,8 @@ public class RoomUIControl : MonoBehaviour
         EnsureRoomRequest();
         if (roomRequest != null)
         {
-            roomRequest.SendCreateRoom(roomName, configSelectedMode, fillAI, allowUndo);
-            Debug.Log($"[RoomUIControl] 按配置创建房间: {roomName} mode={configSelectedMode} fillAI={fillAI} allowUndo={allowUndo}");
+            roomRequest.SendCreateRoom(roomName, mode, fillAI, allowUndo);
+            Debug.Log($"[RoomUIControl] 按配置创建房间: {roomName} mode={mode} fillAI={fillAI} allowUndo={allowUndo} aiDiff={GameFace.EXFillAIDifficulty}");
         }
         else
         {
