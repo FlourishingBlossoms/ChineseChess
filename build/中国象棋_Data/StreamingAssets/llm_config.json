@@ -1,0 +1,10 @@
+{
+  "enabled": true,
+  "apiUrl": "https://api.deepseek.com/chat/completions",
+  "model": "deepseek-chat",
+  "apiKey": "sk-f55b83b65e2142f7a47ec12067e90dae",
+  "timeoutSeconds": 60,
+  "temperature": 0.3,
+  "thinkingEnabled": true,
+  "reasoningEffort": "low"
+}
