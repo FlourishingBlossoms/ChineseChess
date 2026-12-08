@@ -13,6 +13,7 @@ public class BaseRequest : MonoBehaviour
     protected ActionCode actioncode;
     protected GameFace face;
 
+    public RequestCode getRequestCode { get { return requestcode; } }
     public ActionCode getActionCode { get { return actioncode; } }
 
     /// <summary>
@@ -42,7 +43,8 @@ public class BaseRequest : MonoBehaviour
     {
         if (face != null)
         {
-            face.RemoveRequest(actioncode, this);
+            // ★修复：按 (RequestCode, ActionCode) 复合键注销，避免 QueryRoom 冲突
+            face.RemoveRequest(requestcode, actioncode, this);
         }
     }
 

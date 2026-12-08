@@ -57,7 +57,8 @@ public class 回放控制UI : MonoBehaviour
     public GameObject 回放控制面板;
 
     [Header("场景配置")]
-    public string 返回场景名 = "历史记录";
+    // ★修复：Build Settings 里没有「历史记录」场景，回放结束后应回开始界面并打开历史面板
+    public string 返回场景名 = "开始界面";
 
     // 回放数据
     private List<GameRecordRequest.MoveData> replayMoves;
@@ -90,6 +91,9 @@ public class 回放控制UI : MonoBehaviour
     private void Start()
     {
         Debug.Log("[回放控制UI] ========== Start 执行 ==========");
+
+        // ★修复：场景里返回按钮/步骤信息未接线时，运行时补一个，保证能退出回放、能看到步数
+        EnsureRuntimeReplayUI();
 
         // 绑定按钮
         if (上一步按钮 != null) 上一步按钮.onClick.AddListener(StepBackward);
@@ -408,6 +412,82 @@ public class 回放控制UI : MonoBehaviour
     {
         // 离开前停止播放
         if (isPlaying) StopPlay();
-        SceneLoader.LoadScene(返回场景名);
+
+        // ★修复：回放结束后回到开始界面，并让开始界面直接打开历史记录面板
+        string scene = 返回场景名;
+        if (string.IsNullOrEmpty(scene) || scene == "历史记录") scene = "开始界面";
+        PlayerPrefs.SetInt("OpenHistoryOnLoad", 1);
+        PlayerPrefs.Save();
+        SceneLoader.LoadScene(scene);
+    }
+
+    /// <summary>场景未接线时，运行时创建返回按钮与步骤信息文本。</summary>
+    private void EnsureRuntimeReplayUI()
+    {
+        if (返回按钮 != null && 步骤信息 != null) return;
+
+        Canvas canvas = GetComponentInParent<Canvas>();
+        if (canvas == null) canvas = FindObjectOfType<Canvas>();
+        if (canvas == null)
+        {
+            Debug.LogWarning("[回放控制UI] 找不到 Canvas，无法创建运行时返回按钮/步骤信息。");
+            return;
+        }
+
+        if (返回按钮 == null)
+        {
+            GameObject btnObj = new GameObject("运行时返回按钮", typeof(RectTransform), typeof(Image), typeof(Button));
+            btnObj.transform.SetParent(canvas.transform, false);
+            RectTransform rt = btnObj.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.anchoredPosition = new Vector2(24f, -24f);
+            rt.sizeDelta = new Vector2(120f, 46f);
+
+            Image img = btnObj.GetComponent<Image>();
+            img.color = new Color(0.12f, 0.12f, 0.12f, 0.85f);
+            Button btn = btnObj.GetComponent<Button>();
+            btn.targetGraphic = img;
+            返回按钮 = btn;
+
+            GameObject txtObj = new GameObject("Text", typeof(RectTransform), typeof(TMPro.TextMeshProUGUI));
+            txtObj.transform.SetParent(btnObj.transform, false);
+            RectTransform trt = txtObj.GetComponent<RectTransform>();
+            trt.anchorMin = Vector2.zero;
+            trt.anchorMax = Vector2.one;
+            trt.offsetMin = Vector2.zero;
+            trt.offsetMax = Vector2.zero;
+            TMPro.TextMeshProUGUI tmp = txtObj.GetComponent<TMPro.TextMeshProUGUI>();
+            tmp.text = "返回";
+            tmp.fontSize = 22f;
+            tmp.alignment = TMPro.TextAlignmentOptions.Center;
+            tmp.color = Color.white;
+            tmp.raycastTarget = false;
+        }
+
+        if (步骤信息 == null)
+        {
+            GameObject txtObj = new GameObject("运行时步骤信息", typeof(RectTransform), typeof(TMPro.TextMeshProUGUI));
+            txtObj.transform.SetParent(canvas.transform, false);
+            RectTransform rt = txtObj.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 1f);
+            rt.anchorMax = new Vector2(0.5f, 1f);
+            rt.pivot = new Vector2(0.5f, 1f);
+            rt.anchoredPosition = new Vector2(0f, -24f);
+            rt.sizeDelta = new Vector2(760f, 44f);
+
+            TMPro.TextMeshProUGUI tmp = txtObj.GetComponent<TMPro.TextMeshProUGUI>();
+            tmp.text = "";
+            tmp.fontSize = 22f;
+            tmp.alignment = TMPro.TextAlignmentOptions.Center;
+            tmp.color = Color.white;
+            tmp.outlineWidth = 0.15f;
+            tmp.outlineColor = new Color32(0, 0, 0, 220);
+            tmp.raycastTarget = false;
+            步骤信息 = tmp;
+        }
+
+        Debug.Log("[回放控制UI] 已动态创建缺失的返回按钮/步骤信息。");
     }
 }

@@ -5,37 +5,75 @@ using System.Net.Sockets;
 using System.Threading;
 using UnityEngine;
 using System.IO;
+
 /// <summary>
 /// 网络层管理器：负责 socket 连接、发送、接收。
 /// 接收回调在非主线程执行，通过 GameFace 队列转发到主线程。
-/// ★新增：TCP 心跳 — 每10秒发 ActionNone 包，服务端30秒没收到则断开。
+///
+/// ★2026-11-21 重写（修"登录卡住 + 幽灵连接 + 互踢战争"）：
+///   1. 纪元号(epoch)守卫：每次连接生命周期 +1，ConnectCallback/ReceiveCallback/
+///      心跳/看门狗全部携带自己的纪元，过期的回调一律先 Close 掉自己的 socket 再退出。
+///      —— 修复"过期回调直接 return，socket 既不收发也永不关闭"的幽灵连接
+///         （服务端日志表现为：已连接 → 不登录不心跳 → 30秒软断线 → 60秒Close）。
+///   2. 发送队列：连接未就绪时数据包不再静默丢弃，进队列（上限32条），
+///      连接成功后按顺序补发。 —— 修复"登录包被丢 → UI 永远等响应 → 登录卡住"。
+///   3. AttemptReconnect：候选 socket 连上后再次校验（被踢/主动断开/纪元过期），
+///      不匹配就立即 Close 候选并退出，不再把废连接挂到 soc 上。
+///   4. 心跳发送按"捕获时刻的 socket"发送并校验，不再跨生命周期误发。
+///   5. 保留 2026-11-18 的修复：局部 Socket 传回调、sendLock 循环写完整包、
+///      manualClosed 被踢不自动重连、重连成功才替换 soc。
 /// </summary>
 public class ClientManager : BaseManager
 {
     public ClientManager(GameFace face) : base(face) { }
 
+    // ── 线程同步 ──
+    private readonly object socketLock = new object();
+    private readonly object sendLock = new object();
+    private readonly object queueLock = new object();
+
     private Socket soc;
     private Message msg;
+    private volatile bool manualClosed = false;   // 主动断开/被踢：禁止自动重连
 
-    // ★新增：心跳定时器（★改5秒：服务端30秒超时，客户端5秒探测一次，
-    //   服务器重启后最快5秒就能发现断线并开始重连，原来10秒白等一半）
+    // ★纪元号：每次新建连接 +1。回调携带发起时的纪元，不匹配即过期。
+    private int epoch = 0;
+
+    // ★发送队列：连接未就绪时暂存，连接成功后补发（登录包不再被静默丢弃）
+    private readonly List<MainPack> pendingSends = new List<MainPack>();
+    private const int MAX_PENDING_SENDS = 32;
+
+    // ★心跳定时器（5秒一次；服务端30秒超时）
     private Timer heartbeatTimer;
     private const int HEARTBEAT_INTERVAL_MS = 5000;
 
-    // ★新增：重连状态
-    private bool isReconnecting = false;
+    // ★重连状态
+    private volatile bool isReconnecting = false;
     private Timer reconnectTimer;
     private const int RECONNECT_INTERVAL_MS = 5000;  // 每5秒尝试重连
 
-    // ★新增：存储登录凭据用于重连（内存中，不持久化）
+    // ★存储登录凭据用于重连（内存中，不持久化）
     private string savedUsername;
     private string savedPassword;
-    private volatile bool isConnecting = false;   // ★异步连接进行中（防止重复发起/发送撞上）
+    private volatile bool isConnecting = false;   // 异步连接进行中
 
-    // ★新增：服务器IP列表 — txt里用逗号或换行分隔多个地址，连接时依次尝试
-    //   成功的那个会被记住（currentIPIndex），之后重连优先试它
+    // ★服务器IP列表 — txt里用逗号或换行分隔多个地址，连接时依次尝试
     private readonly List<string> serverIPs = new List<string>();
     private int currentIPIndex = 0;
+
+    /// <summary>一次连接尝试的上下文：Socket + 轮次号 + 纪元，过期回调能安全收尾。</summary>
+    private class ConnectAttempt
+    {
+        public Socket Socket;
+        public int Index;
+        public int Epoch;
+        public ConnectAttempt(Socket socket, int index, int epoch)
+        {
+            Socket = socket;
+            Index = index;
+            Epoch = epoch;
+        }
+    }
 
     public override void OnInit()
     {
@@ -49,43 +87,64 @@ public class ClientManager : BaseManager
         base.OnDistory();
         heartbeatTimer?.Dispose();
         reconnectTimer?.Dispose();
-        Close();
+        Disconnect();
     }
 
-    /// <summary>★连接改为异步 + 多IP依次尝试。
-    ///   server_ip.txt 里逗号/换行分隔多个IP → 本方法只发起当前IP的连接，
-    ///   失败由 OnConnectFailed 自动切下一个；6秒超时看门狗兜底。
-    ///   全程不阻塞主线程，游戏打开永不"未响应"。</summary>
+    /// <summary>
+    /// 异步连接 + 多IP依次尝试。
+    /// 每次尝试用新的局部 Socket；6秒看门狗兜底；过期回调自带 Close。
+    /// </summary>
     public void SocketInit()
     {
         if (serverIPs.Count == 0) LoadServerIPs();
+        if (serverIPs.Count == 0)
+        {
+            Debug.LogError("[ClientManager] 没有可用的服务器地址。");
+            return;
+        }
 
         int myIndex = currentIPIndex % serverIPs.Count;
         string ip = serverIPs[myIndex];
 
-        soc = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        manualClosed = false;
+        Socket attemptSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+
+        lock (socketLock)
+        {
+            epoch++;   // ★新连接生命周期开始
+            // 关掉旧 socket，但不触发重连（新连接马上接管）
+            if (soc != null)
+            {
+                try { soc.Close(); } catch { }
+            }
+            soc = attemptSocket;
+            msg = new Message();
+        }
+
         try
         {
             isConnecting = true;
             Debug.Log($"[ClientManager] 连接 {ip}:8090（第 {myIndex + 1}/{serverIPs.Count} 个地址）");
-            soc.BeginConnect(ip, 8090, ConnectCallback, myIndex);
+            attemptSocket.BeginConnect(ip, 8090, ConnectCallback, new ConnectAttempt(attemptSocket, myIndex, epoch));
 
-            // 6秒超时看门狗：还没连上就放弃本地址，自动切下一个
-            // （系统默认TCP超时约20秒，太久）。attemptSocket锁定本次的socket，
-            //   防止过期看门狗误伤下一轮连接
-            var attemptSocket = soc;
-            var watchTimer = new System.Threading.Timer(_ =>
+            // 6秒超时看门狗：只关闭本次 attemptSocket，绝不碰字段 soc
+            var watchTimer = new Timer(_ =>
             {
                 try
                 {
-                    if (attemptSocket == soc && isConnecting && currentIPIndex == myIndex && !soc.Connected)
+                    bool isCurrent;
+                    int curEpoch;
+                    lock (socketLock) { isCurrent = (soc == attemptSocket); curEpoch = epoch; }
+
+                    if (isCurrent && curEpoch == epoch && isConnecting
+                        && currentIPIndex == myIndex && !attemptSocket.Connected)
                     {
-                        try { soc.Close(); } catch { }
+                        try { attemptSocket.Close(); } catch { }
                         OnConnectFailed(myIndex, "连接超时（6秒）");
                     }
                 }
                 catch { }
-            }, null, 6000, System.Threading.Timeout.Infinite);
+            }, null, 6000, Timeout.Infinite);
         }
         catch (Exception e)
         {
@@ -93,31 +152,50 @@ public class ClientManager : BaseManager
         }
     }
 
-    /// <summary>★异步连接回调（socket后台线程，禁止直接调Unity API）。
-    ///   myIndex 是本轮尝试的"轮次号"：如果回调触发时已经切到下一个IP，
-    ///   说明这是过期回调，直接忽略——这是异步多IP链最容易踩的坑。</summary>
+    /// <summary>异步连接回调（socket 后台线程）。过期一律 Close 自己的 socket。</summary>
     private void ConnectCallback(IAsyncResult ar)
     {
-        int myIndex = (int)ar.AsyncState;
+        ConnectAttempt attempt = ar.AsyncState as ConnectAttempt;
+        if (attempt == null) return;
+
+        int myIndex = attempt.Index;
         try
         {
-            soc.EndConnect(ar);
-            if (myIndex != currentIPIndex) return;   // 过期回调，忽略
-            isConnecting = false;
-            Debug.Log($"[ClientManager] 服务器连接成功: {serverIPs[myIndex]}");
-            StartReceive();
-            StartHeartbeat();
+            attempt.Socket.EndConnect(ar);
         }
         catch (Exception e)
         {
-            OnConnectFailed(myIndex, e.Message);
+            // 连接失败/被取消（socket被后来者关闭）：过期或当前都可能，统一走失败出口
+            if (!manualClosed && attempt.Epoch == Volatile.Read(ref epoch))
+                OnConnectFailed(myIndex, e.Message);
+            else
+                SafeClose(attempt.Socket);   // ★过期回调：关掉自己的socket，防幽灵
+            return;
         }
+
+        // ★过期校验：纪元不一致或已不是当前 socket → 关掉自己并退出（防幽灵连接）
+        bool isCurrent;
+        lock (socketLock) isCurrent = (soc == attempt.Socket);
+        if (!isCurrent || myIndex != currentIPIndex || attempt.Epoch != Volatile.Read(ref epoch))
+        {
+            SafeClose(attempt.Socket);
+            return;
+        }
+
+        isConnecting = false;
+        Debug.Log($"[ClientManager] 服务器连接成功: {serverIPs[myIndex]}");
+        // ★修复登录卡死：手动重连路径连上后同样退出重连态（与 Reconnect() 双保险）
+        StopReconnect();
+        face.OnReconnectSuccess();
+        StartReceive(attempt.Socket);
+        StartHeartbeat();
+        FlushPendingSends(attempt.Socket);   // ★补发连接未就绪期间暂存的包（登录包）
     }
 
-    /// <summary>★连接失败统一出口（幂等）：记录失败 → 自动切下一个IP → 全部失败才放弃。
-    ///   myIndex != currentIPIndex 说明失败报告来自已过期的旧尝试，忽略。</summary>
+    /// <summary>连接失败统一出口（幂等）：切下一个IP，全部失败才放弃。</summary>
     private void OnConnectFailed(int myIndex, string reason)
     {
+        if (manualClosed) return;
         if (!isConnecting || myIndex != currentIPIndex) return;
         isConnecting = false;
 
@@ -127,31 +205,45 @@ public class ClientManager : BaseManager
         if (currentIPIndex >= serverIPs.Count)
         {
             Debug.LogError("[ClientManager] 所有服务器地址均连接失败，请检查 server_ip.txt 和服务器是否启动");
-            currentIPIndex = 0;   // 归零，下次从头试
+            currentIPIndex = 0;
             return;
         }
-        SocketInit();   // 自动尝试下一个IP
-    }
-
-    /// <summary>
-    /// ★新增：重连 — 关闭旧连接并重新连接服务器
-    /// 用于被踢下线后恢复 TCP 连接，使用户可以重新登录其他账号。
-    /// </summary>
-    public void Reconnect()
-    {
-        Debug.Log("[ClientManager] 重连服务器...");
-        Close();
-        msg = new Message();  // 新建缓冲区，避免旧数据残留
         SocketInit();
     }
 
-    private void StartReceive()
+    /// <summary>主动重建连接（在登录界面重新登录时使用）。</summary>
+    public void Reconnect()
+    {
+        Debug.Log("[ClientManager] 重连服务器...");
+        // ★修复登录卡死：手动重连前必须退出自动重连状态。
+        //   否则 GameFace.IsReconnecting 保持 true，Send() 会静默丢弃所有请求，
+        //   LoginUIControl 发出的登录包永远收不到响应 → 卡在"登录中..."。
+        StopReconnect();
+        face.OnReconnectSuccess();   // 复位 GameFace.IsReconnecting 并隐藏遮罩
+
+        manualClosed = false;
+        isConnecting = false;
+        CloseSocket();
+        lock (socketLock) msg = new Message();
+        SocketInit();
+    }
+
+    private void StartReceive(Socket socket)
     {
         try
         {
-            if (soc == null || !soc.Connected) return;
-            soc.BeginReceive(msg.Buffer, msg.StartIndex, msg.Remsize,
-                SocketFlags.None, ReceiveCallback, null);
+            if (manualClosed || socket == null || !socket.Connected) return;
+
+            Message buffer;
+            lock (socketLock)
+            {
+                if (soc != socket) return;
+                if (msg == null) msg = new Message();
+                buffer = msg;
+            }
+
+            socket.BeginReceive(buffer.Buffer, buffer.StartIndex, buffer.Remsize,
+                SocketFlags.None, ReceiveCallback, socket);
         }
         catch (Exception e)
         {
@@ -161,26 +253,41 @@ public class ClientManager : BaseManager
 
     private void ReceiveCallback(IAsyncResult ar)
     {
+        Socket socket = ar.AsyncState as Socket;
         try
         {
-            if (soc == null || !soc.Connected) return;
+            if (manualClosed || socket == null) return;
 
-            int len = soc.EndReceive(ar);
+            lock (socketLock)
+            {
+                if (soc != socket) return;   // 旧连接的过期回调
+            }
+
+            if (!socket.Connected) return;
+
+            int len = socket.EndReceive(ar);
             if (len == 0)
             {
-                // ★改为：服务器断开 → 启动自动重连
                 Debug.LogWarning("[ClientManager] 服务器断开连接，启动重连...");
-                StartReconnect();
+                if (!manualClosed) StartReconnect();
                 return;
             }
 
-            msg.ReadBuffer(len, HandleResponse);
-            StartReceive();
+            Message buffer;
+            lock (socketLock)
+            {
+                if (msg == null) msg = new Message();
+                buffer = msg;
+            }
+            buffer.ReadBuffer(len, HandleResponse);
+
+            StartReceive(socket);
         }
         catch (Exception e)
         {
+            if (manualClosed) return;
             Debug.LogError("ReceiveCallback 异常: " + e.Message);
-            StartReconnect();  // ★异常也触发重连
+            StartReconnect();
         }
     }
 
@@ -191,100 +298,171 @@ public class ClientManager : BaseManager
 
     public void Send(MainPack mainPack)
     {
-        // ★修复：重连期间阻止发送
         if (isReconnecting)
         {
-            Debug.LogWarning("[ClientManager] 重连中，阻止发送");
+            Debug.LogWarning("[ClientManager] 重连中，包进队列等待补发");
+            Enqueue(mainPack);
             return;
         }
-        if (soc == null || !soc.Connected)
+
+        Socket target;
+        lock (socketLock) target = soc;
+
+        if (target == null || !target.Connected)
         {
-            // ★修复：被踢 Disconnect() 后 socket 已关闭、msg 已置空，
-            //   用户回到登录界面重新登录时走到这里，原来只报错返回 → 登录包永远发不出去。
+            // ★不再静默丢弃：进队列，连接成功后补发
+            Enqueue(mainPack);
+
             if (isConnecting)
             {
-                Debug.Log("[ClientManager] 正在连接服务器，本次发送跳过，稍候重试");
+                Debug.Log("[ClientManager] 正在连接服务器，包已入队（共" + PendingCount() + "条），连接成功后自动补发");
                 return;
             }
-            Debug.Log("[ClientManager] 连接失效，自动重建连接...");
-            if (msg == null) msg = new Message();
-            SocketInit();   // ★现在是异步发起，不再阻塞主线程
-            return;         // 本次发送放弃，连接建立后的下一次发送正常
+
+            Debug.Log("[ClientManager] 连接失效，自动重建连接，包已入队待补发");
+            lock (socketLock)
+            {
+                if (msg == null) msg = new Message();
+            }
+            SocketInit();
+            return;
         }
+
         try
         {
-            soc.Send(Message.PackData(mainPack));
+            SendAll(target, Message.PackData(mainPack));
         }
         catch (Exception e)
         {
             Debug.LogError("Send 异常: " + e.Message);
-            // ★修复：发送异常说明连接断了 → 触发重连
-            if (!isReconnecting) StartReconnect();
+            Enqueue(mainPack);   // ★发送失败的包也进队列，重连后补发
+            if (!manualClosed && !isReconnecting) StartReconnect();
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★发送队列
+    // ════════════════════════════════════════════════════════════════
+
+    private void Enqueue(MainPack pack)
+    {
+        lock (queueLock)
+        {
+            if (pendingSends.Count >= MAX_PENDING_SENDS)
+            {
+                pendingSends.RemoveAt(0);   // 挤掉最老的，保住最新的
+            }
+            pendingSends.Add(pack);
+        }
+    }
+
+    private int PendingCount()
+    {
+        lock (queueLock) return pendingSends.Count;
+    }
+
+    /// <summary>连接成功后按顺序补发队列里的包（在 socket 后台线程执行，SendAll 线程安全）。</summary>
+    private void FlushPendingSends(Socket socket)
+    {
+        List<MainPack> toSend;
+        lock (queueLock)
+        {
+            if (pendingSends.Count == 0) return;
+            toSend = new List<MainPack>(pendingSends);
+            pendingSends.Clear();
+        }
+
+        Debug.Log($"[ClientManager] 连接就绪，补发队列中的 {toSend.Count} 个包");
+        foreach (var pack in toSend)
+        {
+            try
+            {
+                SendAll(socket, Message.PackData(pack));
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("补发异常: " + e.Message);
+                Enqueue(pack);   // 失败的放回去，等下次重连
+                StartReconnect();
+                return;
+            }
+        }
+    }
+
+    /// <summary>把 data 完整写入 socket（处理部分发送）。</summary>
+    private void SendAll(Socket target, byte[] data)
+    {
+        if (target == null) throw new InvalidOperationException("socket 为空");
+
+        lock (sendLock)
+        {
+            int sent = 0;
+            while (sent < data.Length)
+            {
+                int n = target.Send(data, sent, data.Length - sent, SocketFlags.None);
+                if (n <= 0) throw new SocketException((int)SocketError.ConnectionReset);
+                sent += n;
+            }
         }
     }
 
     public bool IsConnected()
     {
-        return soc != null && soc.Connected;
+        Socket s;
+        lock (socketLock) s = soc;
+        return s != null && s.Connected;
     }
 
     // ════════════════════════════════════════════════════════════════
-    //  ★新增：TCP 心跳
+    //  TCP 心跳
     // ════════════════════════════════════════════════════════════════
 
-    /// <summary>启动心跳定时器（连接成功后调用）</summary>
     private void StartHeartbeat()
     {
-        // 先销毁旧的（Reconnect 场景）
         heartbeatTimer?.Dispose();
-        // 5秒后首次发送，之后每5秒一次（服务端30秒超时，5秒心跳留足余量）
         heartbeatTimer = new Timer(_ => SendHeartBeat(), null, HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS);
         Debug.Log($"[ClientManager] 心跳定时器已启动（每{HEARTBEAT_INTERVAL_MS / 1000}秒）");
     }
 
-    /// <summary>发送心跳包（ActionNone，服务端拦截不路由）</summary>
     private void SendHeartBeat()
     {
-        if (soc == null || !soc.Connected)
+        if (manualClosed) return;
+
+        Socket target;
+        lock (socketLock) target = soc;
+
+        if (target == null || !target.Connected)
         {
-            // ★心跳发现连接断了 → 触发重连
             if (!isReconnecting) StartReconnect();
             return;
         }
+
         try
         {
             MainPack heartPack = new MainPack();
             heartPack.Actioncode = ActionCode.ActionNone;
             heartPack.Requestcode = RequestCode.RequestNone;
-            // ★修复：Protobuf v3 不序列化默认值(0)，ActionNone=0 + RequestNone=0 → ToByteArray() 返回0字节
-            //   包头 = BitConverter.GetBytes(0) = [0,0,0,0] → 服务端误判"非法包长度: 0"
-            //   解决：Returncode 设非零值，强制 protobuf 序列化此字段 → body 至少2字节
-            //   服务端只看 Actioncode==ActionNone 就拦截心跳，不看 Returncode
-            heartPack.Returncode = ReturnCode.Fail;  // Fail=非0 → protobuf 会序列化
-            byte[] data = Message.PackData(heartPack);
-            soc.BeginSend(data, 0, data.Length, SocketFlags.None, null, null);
+            // Protobuf v3 不序列化默认值：Returncode 设非零，保证包体非空
+            heartPack.Returncode = ReturnCode.Fail;
+
+            SendAll(target, Message.PackData(heartPack));
         }
         catch (Exception)
         {
-            // ★心跳发送失败 → 触发重连
             if (!isReconnecting) StartReconnect();
         }
     }
+
     // ════════════════════════════════════════════════════════════════
-    //  ★新增：自动重连系统
-    //  触发条件：ReceiveCallback len==0 / 心跳发送失败
-    //  行为：每5秒尝试重新连接+重新登录，成功后通知GameFace恢复UI
-    //  期间GameFace.IsReconnecting=true，阻止所有用户操作
+    //  自动重连
     // ════════════════════════════════════════════════════════════════
 
-    /// <summary>保存登录凭据（LoginUIControl 在登录时调用）</summary>
     public void SaveCredentials(string username, string password)
     {
         savedUsername = username;
         savedPassword = password;
     }
 
-    /// <summary>★新增：清除登录凭据（被踢下线时调用，防止自动重连后自动登录）</summary>
     public void ClearCredentials()
     {
         savedUsername = null;
@@ -292,104 +470,136 @@ public class ClientManager : BaseManager
         Debug.Log("[ClientManager] 凭据已清除");
     }
 
-    /// <summary>★新增：断开连接（不触发自动重连，被踢时用）</summary>
+    /// <summary>主动断开（被踢时用），不触发自动重连。</summary>
     public void Disconnect()
     {
-        // 先停止重连和心跳，防止旧连接的回调触发自动重连
+        manualClosed = true;
         isReconnecting = false;
+        isConnecting = false;
+
         reconnectTimer?.Dispose();
         reconnectTimer = null;
         heartbeatTimer?.Dispose();
         heartbeatTimer = null;
-        // 关闭socket
-        Close();
-        msg = null;
+
+        CloseSocket();
+        lock (socketLock)
+        {
+            msg = null;
+            epoch++;   // ★终止当前生命周期：在途回调全部过期并自关socket
+        }
+        lock (queueLock) pendingSends.Clear();   // 被踢/登出场景：丢弃待发队列（防旧包打到新会话）
+
         Debug.Log("[ClientManager] 已断开连接（不触发自动重连）");
     }
 
-    /// <summary>是否正在重连中</summary>
     public bool IsReconnecting { get { return isReconnecting; } }
 
-    /// <summary>启动自动重连</summary>
     private void StartReconnect()
     {
-        if (isReconnecting) return;  // 已在重连中
+        if (manualClosed) return;
+        if (isReconnecting) return;
         isReconnecting = true;
 
-        // 通知GameFace进入重连状态（显示遮罩、阻止操作）
+        // GameFace 内部只设置标志位，由 Update 在主线程显示遮罩，后台线程调用安全
         face.OnReconnectStart();
 
-        // 停止心跳（旧连接已断）
         heartbeatTimer?.Dispose();
+        heartbeatTimer = null;
 
-        // 启动重连定时器
         reconnectTimer?.Dispose();
         reconnectTimer = new Timer(_ => AttemptReconnect(), null, 1000, RECONNECT_INTERVAL_MS);
         Debug.Log("[ClientManager] 重连定时器已启动（每5秒尝试）");
     }
 
-    /// <summary>尝试重连（后台定时器线程，同步连接不阻塞UI）。
-    ///   ★多IP版：从"上次成功的地址"开始遍历列表，全部失败才等下一轮。
-    ///   isConnecting 防重入：同步Connect最长阻塞约20秒，定时器5秒一触发，
-    ///   不加锁会多线程并发重连、多个socket互踩soc引用。</summary>
+    /// <summary>尝试重连（后台定时器线程）。候选 Socket 连上并通过校验后才替换 soc。</summary>
     private void AttemptReconnect()
     {
-        if (!isReconnecting) return;
+        if (manualClosed || !isReconnecting) return;
         if (isConnecting) return;
         if (serverIPs.Count == 0) LoadServerIPs();
+        if (serverIPs.Count == 0) return;
 
+        isConnecting = true;
         Debug.Log("[ClientManager] 尝试重连服务器...");
-        msg = new Message();
 
-        bool connected = false;
+        Socket connectedSocket = null;
+        int connectedIndex = -1;
+        int myEpoch = Volatile.Read(ref epoch);
+
         for (int tryCount = 0; tryCount < serverIPs.Count; tryCount++)
         {
-            if (!isReconnecting) return;   // 重连期间被手动停止
+            if (manualClosed || !isReconnecting || myEpoch != Volatile.Read(ref epoch))
+            {
+                isConnecting = false;
+                return;
+            }
+
             int idx = (currentIPIndex + tryCount) % serverIPs.Count;
             string ip = serverIPs[idx];
+            Socket candidate = null;
+
             try
             {
-                Close();
-                soc = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                isConnecting = true;
+                candidate = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
                 Debug.Log($"[ClientManager] 重连 {ip}:8090 ...");
 
-                // ★真修：连接限时3秒。原来同步Connect对不可达IP要阻塞约20秒，
-                //   2个IP一轮就要40秒+ → "重启服务端后要等很久才能重连"。
-                //   BeginConnect+WaitOne 在后台线程限时等待，超时立刻换下一个IP
-                var ar = soc.BeginConnect(ip, 8090, null, null);
+                var ar = candidate.BeginConnect(ip, 8090, null, null);
                 if (!ar.AsyncWaitHandle.WaitOne(3000))
                 {
-                    isConnecting = false;
                     Debug.LogWarning($"[ClientManager] 重连 {ip} 超时(3秒)，试下一个地址");
-                    try { soc.Close(); } catch { }
+                    SafeClose(candidate);
                     continue;
                 }
-                soc.EndConnect(ar);
-                isConnecting = false;
-                currentIPIndex = idx;      // ★记住成功的地址，下次优先它
-                connected = true;
+
+                candidate.EndConnect(ar);
+
+                // ★连上后再次校验：这期间可能被踢/主动断开/生命周期变更
+                if (manualClosed || !isReconnecting || myEpoch != Volatile.Read(ref epoch))
+                {
+                    Debug.Log("[ClientManager] 重连中途状态变更（被踢/主动断开），关闭候选socket");
+                    SafeClose(candidate);
+                    isConnecting = false;
+                    return;
+                }
+
+                connectedSocket = candidate;
+                connectedIndex = idx;
                 break;
             }
             catch (Exception e)
             {
-                isConnecting = false;
                 Debug.LogWarning($"[ClientManager] 重连 {ip} 失败: {e.Message}");
-                try { soc?.Close(); } catch { }
+                SafeClose(candidate);
             }
         }
 
-        if (!connected || soc == null || !soc.Connected)
+        if (connectedSocket == null || !connectedSocket.Connected)
         {
+            isConnecting = false;
             Debug.LogWarning("[ClientManager] 所有地址重连失败，5秒后重试...");
             return;
         }
 
-        Debug.Log("[ClientManager] TCP重连成功，开始重新登录...");
-        StartReceive();
-        StartHeartbeat();
+        // 连上之后再替换 soc，未连上的候选不会污染当前连接
+        lock (socketLock)
+        {
+            if (soc != null)
+            {
+                try { soc.Close(); } catch { }
+            }
+            soc = connectedSocket;
+            msg = new Message();
+        }
 
-        // 发送登录请求（复用已保存的凭据）
+        currentIPIndex = connectedIndex;
+        isConnecting = false;
+
+        Debug.Log("[ClientManager] TCP重连成功，开始重新登录...");
+        StartReceive(connectedSocket);
+        StartHeartbeat();
+        FlushPendingSends(connectedSocket);
+
         if (!string.IsNullOrEmpty(savedUsername) && !string.IsNullOrEmpty(savedPassword))
         {
             MainPack loginPack = new MainPack();
@@ -400,28 +610,26 @@ public class ClientManager : BaseManager
                 Username = savedUsername,
                 Password = savedPassword
             };
-            // ★修复：isReconnecting 仍为 true，Send() 会被拦截
-            //   重连登录包需要直接发，绕过 isReconnecting 检查
-            soc.Send(Message.PackData(loginPack));
-            // 服务端 UserController.Login() 会检测到旧连接是软断线 → 转移状态
-            // 登录成功响应到达后由 GameFace.ProcessResponse 调用 OnReconnectSuccess
+
+            try
+            {
+                // 重连登录包需要绕过 isReconnecting 的 Send 拦截，直接写 socket
+                SendAll(connectedSocket, Message.PackData(loginPack));
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[ClientManager] 重连登录包发送失败: " + e.Message);
+            }
+            // 登录成功响应由 GameFace.ProcessResponse 调用 OnReconnectSuccess
         }
         else
         {
-            // 没有保存凭据（未登录状态断线）→ 直接恢复
             StopReconnect();
             face.OnReconnectSuccess();
         }
     }
-    /// <summary>★解析 server_ip.txt 成IP列表：
-    ///   逗号或换行都算分隔符，# 开头是备注，空行忽略。
-    ///   示例（两种写法等价）：
-    ///     10.53.55.153,10.94.82.253
-    ///     或
-    ///     10.53.55.153
-    ///     # 10.94.82.253 校园网
-    ///   连接时从 currentIPIndex 开始依次尝试，成功的地址被记住。
-    ///   文件不存在或内容为空 → 只用 127.0.0.1（本机测试）。</summary>
+
+    /// <summary>解析 server_ip.txt：逗号/换行分隔，# 开头是备注，空行忽略。</summary>
     private void LoadServerIPs()
     {
         serverIPs.Clear();
@@ -441,29 +649,39 @@ public class ClientManager : BaseManager
         Debug.Log($"[ClientManager] 服务器地址列表（{serverIPs.Count}个）: {string.Join(" → ", serverIPs.ToArray())}");
     }
 
-
-    /// <summary>停止重连（重连成功后调用）</summary>
+    /// <summary>停止重连（重连成功后调用）。</summary>
     public void StopReconnect()
     {
         isReconnecting = false;
         reconnectTimer?.Dispose();
         reconnectTimer = null;
+        isConnecting = false;
         Debug.Log("[ClientManager] 重连结束");
     }
 
-    private void Close()
+    private void CloseSocket()
     {
+        Socket s;
+        lock (socketLock)
+        {
+            s = soc;
+            soc = null;
+        }
+
+        SafeClose(s);
+    }
+
+    /// <summary>安全关闭 socket（绝不抛异常）。</summary>
+    private static void SafeClose(Socket s)
+    {
+        if (s == null) return;
         try
         {
-            if (soc != null)
+            if (s.Connected)
             {
-                if (soc.Connected)
-                {
-                    try { soc.Shutdown(SocketShutdown.Both); } catch { }
-                }
-                soc.Close();
-                soc = null;
+                try { s.Shutdown(SocketShutdown.Both); } catch { }
             }
+            s.Close();
         }
         catch (Exception e)
         {

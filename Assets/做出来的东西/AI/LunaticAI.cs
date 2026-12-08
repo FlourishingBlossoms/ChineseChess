@@ -1,27 +1,27 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using UnityEngine;
+using UnityEngine.Networking;
 
 /// <summary>
-/// Lunatic难度AI - 疯狂难度（纯本地版，无LLM依赖）
-/// 
+/// Lunatic难度AI - 疯狂难度（LLM + 本地搜索双引擎）
+///
 /// 【设计思路】
-/// 原版依赖LLM提供战略理解，但LLM服务无法调用。
-/// 新版用纯本地模块替代LLM的"战略理解"能力：
-/// 1. 开局库 — 前4步走经典开局，替代LLM的"开局理解"
-/// 2. 战术模式检测 — 捉双/钉子/闪击/牵制，替代LLM的"局势理解"
-/// 3. 5层Minimax深度搜索 + Killer Move + LMR + Quiescence
-/// 
-/// 【相比HardAI的升级】
-/// - 搜索深度 4→5
-/// - 评估函数加了战术模式检测（捉双/钉子/闪击）
-/// - 有开局库（HardAI没有）
-/// - Quiescence深度 4→6
-/// - 位置价值表更激进
-/// 
+/// 1. 默认优先调用 DeepSeek LLM：把当前棋盘和“所有合法走法（带编号）”发给模型，
+///    由模型选出最优走法编号；客户端只接受合法走法，不会出现 LLM 乱走。
+/// 2. LLM 未配置/超时/返回非法编号 → 自动回退到本地引擎：
+///    本地：开局库 + 战术模式检测 + 6 层 Minimax + Killer Move + LMR + Quiescence。
+///    ★2026-11-28：AIManager 已让四个难度（Easy/Normal/Hard/Lunatic）都先走 LLM，
+///    本地引擎作为共同兜底；请求带 thinking 参数开启思考模式（llm_config.json 开关）。
+/// 3. API Key 只从 StreamingAssets/llm_config.json 或环境变量 DEEPSEEK_API_KEY 读取，
+///    不硬编码在代码里；连续失败 2 次会暂停 LLM 60 秒，避免每步都等超时。
+///
 /// 【适合人群】
-/// 高水平象棋玩家，需要精确计算和深入思考才能获胜
+/// 高水平象棋玩家；LLM 提供战略理解，本地搜索保证稳定性和离线可玩。
 /// </summary>
 public class LunaticAI
 {
@@ -29,20 +29,36 @@ public class LunaticAI
     
     private ChessEvaluator evaluator;
     private System.Random random;
-    private Dictionary<string, float> transpositionTable;
+    private TranspositionTable transpositionTable;
     
     // ==================== 搜索参数 ====================
     
-    private const int SEARCH_DEPTH = 5;
+    private const int SEARCH_DEPTH = 6;
     private const float INFINITY = 100000f;
-    private const int MAX_THINK_TIME = 5000;
+    private const int MAX_THINK_TIME = 7000;
+
+    // ★方案一：Null-Move 剪枝参数
+    private const int NULL_MOVE_R = 2;
+
+    // ★方案二B：蒸馏网络分与规则分的混合权重（0=纯规则，1=纯网络）
+    private const float NN_EVAL_WEIGHT = 0.35f;
     
     private System.DateTime searchStartTime;
     private bool isTimeout;
     
     // ★新增：Killer Move 表
     private AIMove[] killerMoves;
-    
+
+
+    // ==================== LLM（DeepSeek）配置 ====================
+    // Lunatic 优先走 LLM；LLM 未配置/失败/超时 → 自动回退到本地搜索。
+    // API Key 只从 StreamingAssets/llm_config.json 或环境变量读取，不硬编码。
+    public bool UseLLM { get; private set; }
+    private LLMConfigData llmConfig;
+    private int consecutiveLLMFailures = 0;
+    private DateTime llmDisabledUntil = DateTime.MinValue;
+    private bool CanUseLLM => UseLLM && DateTime.Now >= llmDisabledUntil;
+
     // ★新增：LMR 参数
     private const int LMR_THRESHOLD = 4;
     private const int LMR_REDUCTION = 1;
@@ -154,12 +170,356 @@ public class LunaticAI
     {
         evaluator = new ChessEvaluator();
         random = new System.Random();
-        transpositionTable = new Dictionary<string, float>();
-        
-        Debug.Log("[LunaticAI] 疯狂AI初始化完成（纯本地版，无LLM依赖）");
-        Debug.Log($"[LunaticAI] 搜索深度: {SEARCH_DEPTH}");
+        transpositionTable = new TranspositionTable();
+
+        llmConfig = LLMConfig.Load();
+        UseLLM = llmConfig != null && llmConfig.enabled && !string.IsNullOrEmpty(llmConfig.apiKey);
+
+        if (UseLLM)
+        {
+            Debug.Log($"[LunaticAI] LLM 已启用: model={llmConfig.model}, thinking={llmConfig.thinkingEnabled}, timeout={llmConfig.timeoutSeconds}s, url={llmConfig.apiUrl}");
+        }
+        else
+        {
+            Debug.Log("[LunaticAI] LLM 未启用（配置缺失/关闭），使用本地搜索；搜索深度: " + SEARCH_DEPTH);
+        }
     }
-    
+
+    // ════════════════════════════════════════════════════════════════
+    //  LLM 选步（协程由 AIManager 启动）
+    // ════════════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// 请求 LLM 选一步。成功时通过 onDone 返回合法走法；失败/超时返回 AIMove.Empty，
+    /// 由 AIManager 回退到本地搜索。
+    /// </summary>
+    public IEnumerator GetBestMoveLLMCoroutine(Action<AIMove> onDone)
+    {
+        if (!CanUseLLM)
+        {
+            onDone?.Invoke(AIMove.Empty);
+            yield break;
+        }
+
+        // 把全部合法走法交给 LLM；选完后用本地静态评分做一次“防送子”检查。
+        List<AIMove> legalMoves = evaluator.GenerateAllLegalMoves(forBlack: true);
+        if (legalMoves.Count == 0)
+        {
+            onDone?.Invoke(AIMove.Empty);
+            yield break;
+        }
+
+        string prompt = BuildLLMPrompt(legalMoves);
+        string requestJson = BuildChatRequestJson(prompt);
+
+        using (UnityWebRequest request = new UnityWebRequest(llmConfig.apiUrl, "POST"))
+        {
+            byte[] body = Encoding.UTF8.GetBytes(requestJson);
+            request.uploadHandler = new UploadHandlerRaw(body);
+            request.downloadHandler = new DownloadHandlerBuffer();
+            request.SetRequestHeader("Content-Type", "application/json");
+            request.SetRequestHeader("Authorization", "Bearer " + llmConfig.apiKey);
+            request.timeout = Mathf.Max(5, llmConfig.timeoutSeconds);
+
+            Debug.Log($"[LunaticAI] 请求 LLM 选步（合法走法 {legalMoves.Count} 个，超时 {request.timeout}s，思考模式={llmConfig.thinkingEnabled}）...");
+            yield return request.SendWebRequest();
+
+            if (request.result != UnityWebRequest.Result.Success)
+            {
+                Debug.LogWarning($"[LunaticAI] LLM 请求失败: {request.result} / {request.error}");
+                OnLLMFailure();
+                onDone?.Invoke(AIMove.Empty);
+                yield break;
+            }
+
+            string responseText = request.downloadHandler.text;
+            string content = ExtractContent(responseText);
+
+            // ★方案五：LLM 返回 3 个候选（按优先级排序），逐个过本地安全检查，取第一个通过者。
+            List<int> candidates = ParseChoiceIndices(content);
+            if (candidates.Count == 0)
+            {
+                Debug.LogWarning($"[LunaticAI] LLM 返回无法解析: '{Truncate(content, 120)}'");
+                OnLLMFailure();
+                onDone?.Invoke(AIMove.Empty);
+                yield break;
+            }
+
+            // 一次算好所有合法走法的静态分（候选共享，避免重复模拟）
+            float bestQuick = float.MinValue;
+            foreach (AIMove m in legalMoves)
+            {
+                float s = QuickStaticScore(m);
+                if (s > bestQuick) bestQuick = s;
+            }
+
+            AIMove chosen = AIMove.Empty;
+            int chosenIndex = -1;
+
+            foreach (int index in candidates)
+            {
+                if (index < 1 || index > legalMoves.Count) continue;
+                AIMove move = legalMoves[index - 1];
+
+                // 检查1：静态分不能明显低于最佳走法（防明显丢子/丢位置）
+                float llmScore = QuickStaticScore(move);
+                if (llmScore < bestQuick - 120f)
+                {
+                    Debug.LogWarning($"[LunaticAI] 候选 {index} 静态分过低（{llmScore:F0} < {bestQuick:F0}-120），跳过");
+                    continue;
+                }
+
+                // 检查2：对手下一步能否白吃回更大价值（防送车/炮/马入口）
+                float oppBest = OpponentBestCapture(move);
+                float myGain = 0f;
+                if (move.CaptureId >= 0 && move.CaptureId < ChessManager.ChessArray.Length)
+                {
+                    ChessManager.Chess captured = ChessManager.ChessArray[move.CaptureId];
+                    if (captured != null) myGain = GetPieceValue(captured.Type);
+                }
+                if (oppBest > myGain + 100f)
+                {
+                    Debug.LogWarning($"[LunaticAI] 候选 {index} 会被对手吃回更大价值（{oppBest:F0} > {myGain:F0}+100），跳过");
+                    continue;
+                }
+
+                chosen = move;
+                chosenIndex = index;
+                break;
+            }
+
+            if (!chosen.IsValid)
+            {
+                // 全部候选被否决 → 交给 AIManager 在线程池跑本地搜索兜底
+                Debug.LogWarning("[LunaticAI] LLM 全部候选未通过本地安全检查，回退本地搜索");
+                onDone?.Invoke(AIMove.Empty);
+                yield break;
+            }
+
+            consecutiveLLMFailures = 0;
+            Debug.Log($"[LunaticAI] LLM 选择第 {chosenIndex} 步（候选 {string.Join(",", candidates)}）: 棋子{chosen.FromChessId} " +
+                      $"({chosen.FromLogX},{chosen.FromLogY})->({chosen.ToLogX},{chosen.ToLogY})，" +
+                      $"回复='{Truncate(content, 40)}'");
+            onDone?.Invoke(chosen);
+        }
+    }
+
+    private string BuildChatRequestJson(string prompt)
+    {
+        string model = string.IsNullOrEmpty(llmConfig.model) ? "deepseek-chat" : llmConfig.model;
+        ChatMessage[] messages =
+        {
+            new ChatMessage { role = "system", content = "你是中国象棋高水平棋手，只输出整数编号，不要解释。" },
+            new ChatMessage { role = "user", content = prompt }
+        };
+
+        // ★2026-11-28 思考模式：带 thinking 参数请求。
+        //   1. 思考模式不支持 temperature/presence_penalty/frequency_penalty（API 静默忽略）；
+        //   2. max_tokens 是否计入推理 token 官方未明确，为避免推理被 20 token 截断，
+        //      思考路径不传 max_tokens，用 API 思考模式默认的 64K 生成预算。
+        if (llmConfig.thinkingEnabled)
+        {
+            ChatRequestThinking reqT = new ChatRequestThinking
+            {
+                model = model,
+                messages = messages,
+                stream = false,
+                thinking = new ThinkingConfig { type = "enabled" }
+            };
+            return JsonUtility.ToJson(reqT);
+        }
+
+        ChatRequest req = new ChatRequest
+        {
+            model = model,
+            messages = messages,
+            temperature = llmConfig.temperature,
+            max_tokens = 20,   // ★方案五：要输出 3 个候选编号
+            stream = false
+        };
+        return JsonUtility.ToJson(req);
+    }
+
+    private string BuildLLMPrompt(List<AIMove> moves)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.AppendLine("你是中国象棋高水平棋手，执黑方，目标战胜红方。");
+        sb.AppendLine(BuildBoardText());
+        sb.AppendLine("黑方当前所有合法走法（编号从 1 开始）：");
+        for (int i = 0; i < moves.Count; i++)
+            sb.AppendLine(DescribeMove(i + 1, moves[i]));
+        sb.AppendLine("请从上面的合法走法中按优先级从高到低选出最优的 3 个走法。优先考虑：将军、吃子、保护将、控制中路、避免送子。");
+        sb.AppendLine("只回复 3 个编号，用英文逗号分隔（例如 3,17,5），不要解释，不要输出其他文字。");
+        return sb.ToString();
+    }
+
+    /// <summary>模拟一步后做一次快速静态评估（从黑方视角），用于 LLM 防送子检查。</summary>
+    private float QuickStaticScore(AIMove move)
+    {
+        SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
+        float score = EvaluateBoard(true);
+        UndoMove(move, oldVecX, oldVecY, wasDead);
+        return score;
+    }
+
+    /// <summary>
+    /// 模拟 LLM 走完后，红方一步内能吃掉的最大黑子价值。
+    /// 用于防止 LLM 把车/炮/马直接送到对方口里。
+    /// </summary>
+    private float OpponentBestCapture(AIMove move)
+    {
+        SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
+
+        float best = 0f;
+        List<AIMove> replies = evaluator.GenerateAllLegalMoves(forBlack: false);
+        foreach (AIMove reply in replies)
+        {
+            if (reply.CaptureId < 0 || reply.CaptureId >= ChessManager.ChessArray.Length) continue;
+            ChessManager.Chess captured = ChessManager.ChessArray[reply.CaptureId];
+            if (captured != null)
+            {
+                float value = GetPieceValue(captured.Type);
+                if (value > best) best = value;
+            }
+        }
+
+        UndoMove(move, oldVecX, oldVecY, wasDead);
+        return best;
+    }
+
+    /// <summary>把当前棋盘画成 9 列 x 10 行的文本（行 9 在上、行 0 在下）。</summary>
+    private string BuildBoardText()
+    {
+        string[,] grid = new string[10, 9];
+        for (int y = 0; y < 10; y++)
+            for (int x = 0; x < 9; x++)
+                grid[y, x] = ".";
+
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
+        {
+            ChessManager.Chess chess = ChessManager.ChessArray[i];
+            if (chess == null || chess.Is_Dead) continue;
+
+            int x = ToolManager.ChangeToLineX(chess.Vec_X);
+            int y = ToolManager.ChangeToLineY(chess.Vec_Y);
+            if (x < 0 || x > 8 || y < 0 || y > 9) continue;
+            grid[y, x] = PieceName(chess);
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.AppendLine("棋盘（行 9 在上、行 0 在下；列 0 在左、列 8 在右）：");
+        for (int y = 9; y >= 0; y--)
+        {
+            sb.Append("行").Append(y).Append(": ");
+            for (int x = 0; x < 9; x++)
+                sb.Append(grid[y, x]).Append(' ');
+            sb.AppendLine();
+        }
+        sb.AppendLine("红方：车马相仕帅炮兵；黑方：车马象士将炮卒。");
+        sb.AppendLine("当前轮到黑方走棋。");
+        return sb.ToString();
+    }
+
+    private string DescribeMove(int index, AIMove m)
+    {
+        string piece = "?";
+        if (m.FromChessId >= 0 && m.FromChessId < ChessManager.ChessArray.Length)
+            piece = PieceName(ChessManager.ChessArray[m.FromChessId]);
+
+        string capture = "";
+        if (m.CaptureId >= 0 && m.CaptureId < ChessManager.ChessArray.Length)
+        {
+            ChessManager.Chess cap = ChessManager.ChessArray[m.CaptureId];
+            if (cap != null && !cap.Is_Dead)
+                capture = "，吃" + PieceName(cap);
+        }
+
+        return $"{index}. {piece} ({m.FromLogX},{m.FromLogY})->({m.ToLogX},{m.ToLogY}){capture}";
+    }
+
+    private static string PieceName(ChessManager.Chess c)
+    {
+        if (c == null) return "?";
+        switch (c.Type)
+        {
+            case ChessManager.Chess.ChessType.车: return "车";
+            case ChessManager.Chess.ChessType.马: return "马";
+            case ChessManager.Chess.ChessType.士: return "士";
+            case ChessManager.Chess.ChessType.象: return c.Is_Red ? "相" : "象";
+            case ChessManager.Chess.ChessType.炮: return "炮";
+            case ChessManager.Chess.ChessType.帅: return c.Is_Red ? "帅" : "将";
+            case ChessManager.Chess.ChessType.卒: return c.Is_Red ? "兵" : "卒";
+            default: return "?";
+        }
+    }
+
+    private static string ExtractContent(string responseJson)
+    {
+        if (string.IsNullOrEmpty(responseJson)) return "";
+        try
+        {
+            ChatResponse resp = JsonUtility.FromJson<ChatResponse>(responseJson);
+            if (resp == null) return "";
+            if (resp.error != null && !string.IsNullOrEmpty(resp.error.message))
+            {
+                Debug.LogWarning("[LunaticAI] API 返回错误: " + resp.error.message);
+                return "";
+            }
+            if (resp.choices != null && resp.choices.Length > 0 &&
+                resp.choices[0] != null && resp.choices[0].message != null)
+            {
+                // ★2026-11-28 思考模式：模型思维链在 reasoning_content（与 content 平级），
+                //   截断打印便于调试；最终选步仍取 content。
+                if (!string.IsNullOrEmpty(resp.choices[0].message.reasoning_content))
+                    Debug.Log("[LunaticAI] LLM 思考过程（截断）: " +
+                              Truncate(resp.choices[0].message.reasoning_content, 200));
+                return resp.choices[0].message.content ?? "";
+            }
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[LunaticAI] 解析 LLM 响应失败: " + e.Message);
+        }
+        return "";
+    }
+
+    private static int ParseChoiceIndex(string content)
+    {
+        if (string.IsNullOrEmpty(content)) return -1;
+        Match m = Regex.Match(content, @"\d+");
+        if (m.Success && int.TryParse(m.Value, out int index)) return index;
+        return -1;
+    }
+
+    /// <summary>★方案五：解析回复里的全部编号（例如 "3,17,5" → [3,17,5]，按 LLM 给出的优先级排序）。</summary>
+    private static List<int> ParseChoiceIndices(string content)
+    {
+        var result = new List<int>();
+        if (string.IsNullOrEmpty(content)) return result;
+        foreach (Match m in Regex.Matches(content, @"\d+"))
+        {
+            if (int.TryParse(m.Value, out int v) && v >= 1 && v <= 999)
+                result.Add(v);
+        }
+        return result;
+    }
+
+    private void OnLLMFailure()
+    {
+        consecutiveLLMFailures++;
+        if (consecutiveLLMFailures >= 2)
+        {
+            llmDisabledUntil = DateTime.Now.AddSeconds(60);
+            Debug.LogWarning("[LunaticAI] LLM 连续失败，60 秒内改用本地搜索");
+        }
+    }
+
+    private static string Truncate(string s, int max)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        return s.Length <= max ? s : s.Substring(0, max) + "...";
+    }
+
     // ==================== 主要接口 ====================
     
     /// <summary>
@@ -219,7 +579,7 @@ public class LunaticAI
                 scoredMoves.Sort((a, b) => b.Score.CompareTo(a.Score));
                 bestMove = scoredMoves[0].Move;
                 bestScore = scoredMoves[0].Score;
-                
+
                 // 将最佳走法移到列表首位，提高下一轮迭代剪枝效率
                 legalMoves.Insert(0, bestMove);
                 legalMoves.Remove(bestMove);
@@ -230,7 +590,7 @@ public class LunaticAI
         {
             bestMove = legalMoves[0];
         }
-        
+
         moveCount++;
         Debug.Log($"[LunaticAI] 选择走法：棋子{bestMove.FromChessId}，评分{bestScore:F1}");
         return bestMove;
@@ -267,117 +627,178 @@ public class LunaticAI
     
     // ==================== Minimax算法 ====================
     
-    private float Minimax(int depth, float alpha, float beta, bool isMaximizing)
+    private float Minimax(int depth, float alpha, float beta, bool isMaximizing, bool allowNull = true)
     {
         if ((System.DateTime.Now - searchStartTime).TotalMilliseconds > MAX_THINK_TIME)
         {
             isTimeout = true;
-            return EvaluateBoard(isMaximizing);
+            // ★2026-11-21 修复：整棵树的分数固定为黑方视角（根是黑方），
+            //   叶子不能再按"当前走子方"取视角——那会让奇数深度叶子符号翻转，
+            //   "我丢大子"被算成占优（送子主根因）。
+            return EvaluateBoard(true);
         }
-        
+
         if (depth == 0)
         {
             return QuiescenceSearch(alpha, beta, isMaximizing, 6);
         }
-        
-        string boardKey = GetBoardKey() + depth;
-        if (transpositionTable.TryGetValue(boardKey, out float cachedScore))
+
+        // ★方案一：Zobrist 哈希置换表查询（key 含走子方；深度/bound 决定是否可用）
+        ulong hash = Zobrist.ComputeHash(isMaximizing);
+        if (transpositionTable.TryProbe(hash, depth, alpha, beta, out float cachedScore))
         {
             return cachedScore;
         }
-        
+
         List<AIMove> moves = evaluator.GenerateAllLegalMoves(forBlack: isMaximizing);
-        
+
         if (moves.Count == 0)
         {
-            if (evaluator.IsInCheck(isMaximizing))
-            {
-                return isMaximizing ? -INFINITY + (SEARCH_DEPTH - depth) : INFINITY - (SEARCH_DEPTH - depth);
-            }
-            return 0f;
+            // ★2026-11-21 修复：中国象棋里被将死"和"困毙（无合法走法）都判负，
+            //   走子方输。旧代码把困毙返回 0（和棋）会低估危险。
+            //   分数固定为黑方视角：黑方无路可走 → 极差；红方无路可走 → 极好。
+            return isMaximizing ? -(INFINITY - (SEARCH_DEPTH - depth)) : (INFINITY - (SEARCH_DEPTH - depth));
         }
-        
-        moves = OrderMoves(moves, depth);
-        
-        float bestScore;
-        int moveIndex = 0;
-        
-        if (isMaximizing)
+
+        // ★2026-11-21 修复 Null-Move 剪枝：旧写法照抄 negamax 的条件，但本搜索的
+        //   分数轴固定为"黑方视角"，条件恰好写反——会把"我方即将被白吃"的分支
+        //   剪成好棋（送子来源之一）。现在按固定视角正确改写：
+        //   弃一手后对手仍然追不回阈值 → 直接截断。
+        if (allowNull && depth >= 3 && !evaluator.IsInCheck(isMaximizing) && HasMajorPieces(isMaximizing))
         {
-            bestScore = -INFINITY;
-            foreach (AIMove move in moves)
+            if (isMaximizing)
             {
-                SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
-                
-                float score;
-                // ★新增：LMR
-                if (moveIndex >= LMR_THRESHOLD && move.CaptureId < 0 && depth > 2)
+                // 黑方弃一手 → 红方节点（同一黑方视角窗口）：
+                // 红方免费多走一手后黑方分仍 >= beta → 截断。
+                float s = Minimax(depth - 1 - NULL_MOVE_R, beta - 1, beta, false, false);
+                if (s >= beta) return beta;
+            }
+            else
+            {
+                // 红方弃一手 → 黑方节点：
+                // 黑方免费多走一手后黑方分仍 <= alpha → 截断。
+                float s = Minimax(depth - 1 - NULL_MOVE_R, alpha, alpha + 1, true, false);
+                if (s <= alpha) return alpha;
+            }
+        }
+
+        moves = OrderMoves(moves, depth);
+
+        float alphaOrig = alpha;
+        float betaOrig = beta;
+        float bestScore = isMaximizing ? -INFINITY : INFINITY;
+        int moveIndex = 0;
+        bool firstMove = true;
+
+        foreach (AIMove move in moves)
+        {
+            SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
+
+            float score;
+            if (firstMove)
+            {
+                // ★方案一：PVS——第一个走法全窗口
+                score = Minimax(depth - 1, alpha, beta, !isMaximizing);
+            }
+            else
+            {
+                // LMR：排序靠后的非吃子走法先减一层
+                bool lmr = moveIndex >= LMR_THRESHOLD && move.CaptureId < 0 && depth > 2;
+                int searchDepth = lmr ? depth - 1 - LMR_REDUCTION : depth - 1;
+
+                if (isMaximizing)
                 {
-                    score = Minimax(depth - 1 - LMR_REDUCTION, alpha, beta, false);
-                    if (score > alpha)
-                        score = Minimax(depth - 1, alpha, beta, false);
+                    // 零窗口试探
+                    score = Minimax(searchDepth, alpha, alpha + 1, false);
+                    if (score > alpha && score < beta)
+                    {
+                        if (searchDepth < depth - 1)
+                            score = Minimax(depth - 1, alpha, alpha + 1, false);
+                        if (score > alpha && score < beta)
+                            score = Minimax(depth - 1, alpha, beta, false);
+                    }
                 }
                 else
                 {
-                    score = Minimax(depth - 1, alpha, beta, false);
+                    score = Minimax(searchDepth, beta - 1, beta, true);
+                    if (score < beta && score > alpha)
+                    {
+                        if (searchDepth < depth - 1)
+                            score = Minimax(depth - 1, beta - 1, beta, true);
+                        if (score < beta && score > alpha)
+                            score = Minimax(depth - 1, alpha, beta, true);
+                    }
                 }
-                
-                UndoMove(move, oldVecX, oldVecY, wasDead);
-                
-                bestScore = Math.Max(bestScore, score);
-                alpha = Math.Max(alpha, score);
-                
-                if (beta <= alpha)
+            }
+
+            UndoMove(move, oldVecX, oldVecY, wasDead);
+            firstMove = false;
+
+            if (isMaximizing)
+            {
+                if (score > bestScore) bestScore = score;
+                if (score > alpha) alpha = score;
+
+                if (alpha >= beta)
                 {
                     // ★新增：记录Killer Move
                     if (move.CaptureId < 0)
                         killerMoves[depth] = move;
                     break;
                 }
-                moveIndex++;
             }
-        }
-        else
-        {
-            bestScore = INFINITY;
-            foreach (AIMove move in moves)
+            else
             {
-                SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
-                
-                float score;
-                if (moveIndex >= LMR_THRESHOLD && move.CaptureId < 0 && depth > 2)
-                {
-                    score = Minimax(depth - 1 - LMR_REDUCTION, alpha, beta, true);
-                    if (score < beta)
-                        score = Minimax(depth - 1, alpha, beta, true);
-                }
-                else
-                {
-                    score = Minimax(depth - 1, alpha, beta, true);
-                }
-                
-                UndoMove(move, oldVecX, oldVecY, wasDead);
-                
-                bestScore = Math.Min(bestScore, score);
-                beta = Math.Min(beta, score);
-                
+                if (score < bestScore) bestScore = score;
+                if (score < beta) beta = score;
+
                 if (beta <= alpha)
                 {
                     if (move.CaptureId < 0)
                         killerMoves[depth] = move;
                     break;
                 }
-                moveIndex++;
             }
+            moveIndex++;
         }
-        
-        transpositionTable[boardKey] = bestScore;
+
+        // ★方案一：按截断情况写置换表（fail-soft bestScore + bound 标志）
+        TTFlag flag;
+        if (isMaximizing)
+            flag = bestScore >= betaOrig ? TTFlag.LowerBound
+                 : bestScore <= alphaOrig ? TTFlag.UpperBound
+                 : TTFlag.Exact;
+        else
+            flag = bestScore <= alphaOrig ? TTFlag.UpperBound
+                 : bestScore >= betaOrig ? TTFlag.LowerBound
+                 : TTFlag.Exact;
+        transpositionTable.Store(hash, depth, bestScore, flag);
+
         return bestScore;
     }
+
+    /// <summary>★方案一：Null-Move 前提检查——走子方（forBlack 指定的一方）是否还有车/马/炮。</summary>
+    private bool HasMajorPieces(bool forBlack)
+    {
+        for (int i = 0; i < 32; i++)
+        {
+            ChessManager.Chess c = ChessManager.ChessArray[i];
+            if (c == null || c.Is_Dead) continue;
+            if (c.Is_Red == forBlack) continue;   // 不是走子方的棋子
+            if (c.Type == ChessManager.Chess.ChessType.车 ||
+                c.Type == ChessManager.Chess.ChessType.马 ||
+                c.Type == ChessManager.Chess.ChessType.炮)
+                return true;
+        }
+        return false;
+    }
+
     
     private float QuiescenceSearch(float alpha, float beta, bool isMaximizing, int depth)
     {
-        float standPat = EvaluateBoard(isMaximizing);
+        // ★2026-11-21 修复：standPat 必须与整棵树同轴（黑方视角），
+        //   旧代码按走子方取视角，红方节点的叶子符号是反的。
+        float standPat = EvaluateBoard(true);
         
         if (depth == 0) return standPat;
         
@@ -453,7 +874,16 @@ public class LunaticAI
         
         // ★新增：战术模式检测（替代LLM的局势理解）
         score += EvaluateTacticalPatterns();
-        
+
+        // ★方案二B：若 StreamingAssets/nn_weights.json 存在（Pikafish 蒸馏网络），
+        //   网络分与规则分按权重混合；文件缺失时自动回退纯规则评估。
+        if (NNEvaluator.IsAvailable)
+        {
+            float nnCp = NNEvaluator.EvaluatePositionRedCp();
+            float mixed = score * (1f - NN_EVAL_WEIGHT) + nnCp * NN_EVAL_WEIGHT;
+            return forBlack ? -mixed : mixed;
+        }
+
         return forBlack ? -score : score;
     }
     
@@ -642,7 +1072,9 @@ public class LunaticAI
             ChessManager.Chess king = ChessManager.ChessArray[i];
             if (king == null || king.Is_Dead) continue;
             if (king.Type != ChessManager.Chess.ChessType.帅) continue;
-            if (king.Is_Red == isBlack) continue;
+            // ★2026-11-21 修复：原来写反（== 跳过的是对方王），变成"检测攻击己方王"，
+            //   将军走法排序/静态搜索的将军扩展全部失效。
+            if (king.Is_Red != isBlack) continue;
             
             int kingLogX = ToolManager.ChangeToLineX(king.Vec_X);
             int kingLogY = ToolManager.ChangeToLineY(king.Vec_Y);
@@ -731,29 +1163,11 @@ public class LunaticAI
         return result;
     }
     
-    private string GetBoardKey()
-    {
-        StringBuilder sb = new StringBuilder();
-        
-        for (int i = 0; i < 32; i++)
-        {
-            ChessManager.Chess chess = ChessManager.ChessArray[i];
-            if (chess == null || chess.Is_Dead)
-            {
-                sb.Append("x");
-            }
-            else
-            {
-                sb.Append((int)chess.Type);
-                sb.Append(chess.Is_Red ? "R" : "B");
-                sb.Append(ToolManager.ChangeToLineX(chess.Vec_X));
-                sb.Append(ToolManager.ChangeToLineY(chess.Vec_Y));
-            }
-        }
-        
-        return sb.ToString();
-    }
-    
+    /// <summary>
+    /// 获取棋盘状态键（用于置换表）
+    /// ★方案一：已废弃——改用 Zobrist.ComputeHash（见 TranspositionTable.cs）。
+    /// </summary>
+
     private void SimulateMove(AIMove move, out float oldVecX, out float oldVecY, out bool wasDead)
     {
         ChessManager.Chess movingPiece = ChessManager.ChessArray[move.FromChessId];
@@ -800,4 +1214,128 @@ public class LunaticAI
         public AIMove Move;
         public float Score;
     }
+}
+
+// ════════════════════════════════════════════════════════════════════
+//  LLM 配置与请求/响应数据（JsonUtility 要求 [Serializable] + public 字段）
+// ════════════════════════════════════════════════════════════════════
+
+[Serializable]
+public class LLMConfigData
+{
+    public bool enabled = true;
+    public string apiUrl = "https://api.deepseek.com/chat/completions";
+    public string model = "deepseek-chat";
+    public string apiKey = "";
+    public int timeoutSeconds = 60;   // 思考模式耗时更长，默认从 20 提到 60
+    public float temperature = 0.3f;
+    /// <summary>★2026-11-28：true = 请求带 thinking 参数开启思考模式（DeepSeek Chat Completions API 的官方开关）。</summary>
+    public bool thinkingEnabled = true;
+}
+
+public static class LLMConfig
+{
+    /// <summary>
+    /// 读取 StreamingAssets/llm_config.json；环境变量 DEEPSEEK_API_KEY 优先。
+    /// 文件不存在/解析失败返回 null，Lunatic 自动使用本地搜索。
+    /// </summary>
+    public static LLMConfigData Load()
+    {
+        try
+        {
+            string path = Path.Combine(Application.streamingAssetsPath, "llm_config.json");
+            if (!File.Exists(path))
+            {
+                Debug.LogWarning("[LLMConfig] 未找到 " + path + "，Lunatic 将使用本地搜索。");
+                return null;
+            }
+
+            string json = File.ReadAllText(path);
+            LLMConfigData cfg = JsonUtility.FromJson<LLMConfigData>(json);
+            if (cfg == null)
+            {
+                Debug.LogWarning("[LLMConfig] llm_config.json 解析失败，Lunatic 将使用本地搜索。");
+                return null;
+            }
+
+            // 环境变量优先，便于不把 Key 写进文件
+            string envKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY");
+            if (!string.IsNullOrEmpty(envKey)) cfg.apiKey = envKey;
+
+            if (string.IsNullOrEmpty(cfg.apiUrl)) cfg.apiUrl = "https://api.deepseek.com/chat/completions";
+            if (string.IsNullOrEmpty(cfg.model)) cfg.model = "deepseek-chat";
+            if (cfg.timeoutSeconds <= 0) cfg.timeoutSeconds = 60;   // 思考模式耗时更长
+
+            return cfg;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("[LLMConfig] 读取配置失败: " + e.Message);
+            return null;
+        }
+    }
+}
+
+[Serializable]
+public class ChatMessage
+{
+    public string role;
+    public string content;
+}
+
+[Serializable]
+public class ChatRequest
+{
+    public string model;
+    public ChatMessage[] messages;
+    public float temperature;
+    public int max_tokens;
+    public bool stream;
+}
+
+/// <summary>★2026-11-28：思考模式请求体——不传 temperature（思考模式不支持），
+/// 不传 max_tokens（避免推理 token 被小额度截断，用 API 思考模式默认 64K 预算）。</summary>
+[Serializable]
+public class ChatRequestThinking
+{
+    public string model;
+    public ChatMessage[] messages;
+    public bool stream;
+    public ThinkingConfig thinking;
+}
+
+/// <summary>★2026-11-28：DeepSeek Chat Completions 的 thinking 开关：{"type":"enabled"/"disabled"}。</summary>
+[Serializable]
+public class ThinkingConfig
+{
+    public string type;
+}
+
+/// <summary>响应侧消息：思考模式会额外返回 reasoning_content（思维链），与 content 平级。
+/// ★与请求侧 ChatMessage 分开定义，避免把 reasoning_content:null 序列化进请求体。</summary>
+[Serializable]
+public class ChatRespMessage
+{
+    public string role;
+    public string content;
+    public string reasoning_content;
+}
+
+[Serializable]
+public class ChatChoice
+{
+    public ChatRespMessage message;
+}
+
+[Serializable]
+public class ChatError
+{
+    public string message;
+}
+
+[Serializable]
+public class ChatResponse
+{
+    public ChatChoice[] choices;
+    public ChatError error;
 }

@@ -36,6 +36,8 @@ public class GameRequest : BaseRequest
 
     public override void Awake()
     {
+        // ★修复：必须设置 RequestCode，否则 (RequestCode, ActionCode) 复合键匹配不上
+        requestcode = RequestCode.Game;
         face = GameFace.instance;
         if (face == null)
         {
@@ -230,7 +232,7 @@ public class GameRequest : BaseRequest
         {
             foreach (ActionCode ac in GAME_ACTIONS)
             {
-                face.RemoveRequest(ac, this);
+                face.RemoveRequest(requestcode, ac, this);
             }
         }
         OnResponseCallback = null;

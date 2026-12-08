@@ -104,6 +104,7 @@ public class LoginUIControl : MonoBehaviour
     private bool isShowingPage1 = true;   // 当前是否显示登录页(true=登录, false=注册)
 
     private bool isWaiting = false;       // 等待服务器响应中(防止重复点击)
+    private int loginGuardId = 0;         // ★登录超时兜底：代币号，防止旧守卫误伤新一轮等待
 
     // ==================== 当前登录用户（静态，供外部脚本查询） ====================
     /// <summary>当前登录用户 ID，-1 表示未登录</summary>
@@ -162,6 +163,9 @@ public class LoginUIControl : MonoBehaviour
 
         // --- 隐藏提示信息框 ---
         if (提示信息框 != null) 提示信息框.SetActive(false);
+
+        // ★修复：场景里没接线提示 UI 时，运行时创建一个，保证登录失败/成功有反馈
+        EnsurePromptUI();
 
         // --- 检查网络请求引用是否已赋值 ---
         if (loginRequest == null)
@@ -244,6 +248,7 @@ public class LoginUIControl : MonoBehaviour
             isWaiting = true;
             SetButtonsInteractable(false);
             ShowMessage("正在连接服务器，请稍候...");
+            StartLoginGuard();   // ★重连+登录整体最多锁15秒
             StartCoroutine(LoginAfterConnect(userAccount, userPassWord));
             return;
         }
@@ -252,12 +257,40 @@ public class LoginUIControl : MonoBehaviour
         isWaiting = true;
         SetButtonsInteractable(false);  // 禁用按钮防止重复点击
         ShowMessage("登录中...");
+        StartLoginGuard();              // ★15秒无响应兜底：解锁按钮并提示，UI不再永久卡住
 
         // ★新增：保存凭据用于断线重连
         if (GameFace.instance != null)
             GameFace.instance.SaveReconnectCredentials(userAccount, userPassWord);
 
         loginRequest.SendRequest(userAccount, userPassWord);
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★登录超时兜底：isWaiting 卡住超过15秒 → 强制解锁 + 提示。
+    //    任何丢包/连接异常场景下，登录按钮最多锁15秒，不会永久"登录中..."。
+    // ════════════════════════════════════════════════════════════════
+    private void StartLoginGuard()
+    {
+        loginGuardId++;
+        StartCoroutine(LoginTimeoutGuard(loginGuardId));
+    }
+
+    private System.Collections.IEnumerator LoginTimeoutGuard(int myId, float timeout = 15f)
+    {
+        float waited = 0f;
+        while (isWaiting && loginGuardId == myId && waited < timeout)
+        {
+            yield return new WaitForSecondsRealtime(0.5f);
+            waited += 0.5f;
+        }
+        if (isWaiting && loginGuardId == myId)
+        {
+            isWaiting = false;
+            SetButtonsInteractable(true);
+            ShowMessage("登录超时，请检查网络后重试");
+            Debug.LogError("[LoginUIControl] 登录响应超时（15秒无响应），已解锁按钮（网络层会自动补发/重连）");
+        }
     }
 
     /// <summary>★等待重连建立后自动发送登录（最多等8秒，每0.25秒查一次）</summary>
@@ -291,6 +324,7 @@ public class LoginUIControl : MonoBehaviour
     /// <summary>登录响应回调（由 LoginRequest.OnResponse 在主线程触发）</summary>
     private void OnLoginResponse(MainPack mainPack)
     {
+        loginGuardId++;   // ★响应已到达：使超时守卫失效，不影响下一轮登录
         isWaiting = false;
         SetButtonsInteractable(true);  // 恢复按钮
 
@@ -372,12 +406,14 @@ public class LoginUIControl : MonoBehaviour
         isWaiting = true;
         SetButtonsInteractable(false);
         ShowMessage("注册中...");
+        StartLoginGuard();   // ★注册同样加超时兜底
         logonRequest.SendRequest(userSingAccount, userSignPassWord);
     }
 
     /// <summary>注册响应回调</summary>
     private void OnLogonResponse(MainPack mainPack)
     {
+        loginGuardId++;   // ★响应已到达：使超时守卫失效
         isWaiting = false;
         SetButtonsInteractable(true);
 
@@ -415,22 +451,83 @@ public class LoginUIControl : MonoBehaviour
         if (注册 != null) 注册.interactable = interactable;
     }
 
+    /// <summary>
+    /// 确保有提示文本可显示：Inspector 未接线时，在 Canvas 底部动态创建一个 TMP 文本。
+    /// </summary>
+    private void EnsurePromptUI()
+    {
+        if (提示文本 != null) return;
+
+        Canvas canvas = GetComponentInParent<Canvas>();
+        if (canvas == null) canvas = FindObjectOfType<Canvas>();
+        if (canvas == null)
+        {
+            Debug.LogWarning("[LoginUIControl] 找不到 Canvas，无法创建提示文本。");
+            return;
+        }
+
+        GameObject go = new GameObject("运行时提示文本", typeof(RectTransform), typeof(TextMeshProUGUI));
+
+        // ★提示文本是运行时创建的（场景里 提示文本/提示信息框 均为空）。
+        //   放到登录按钮右侧并放大；以后在 Inspector 接线后，EnsurePromptUI 会直接返回，不会走这里。
+        RectTransform buttonRt = 登入 != null ? 登入.GetComponent<RectTransform>() : null;
+        Transform parent = buttonRt != null ? buttonRt.parent : canvas.transform;
+        go.transform.SetParent(parent, false);
+        RectTransform rt = go.GetComponent<RectTransform>();
+
+        if (buttonRt != null)
+        {
+            float buttonWidth = buttonRt.rect.width > 1f ? buttonRt.rect.width : buttonRt.sizeDelta.x;
+            rt.anchorMin = buttonRt.anchorMin;
+            rt.anchorMax = buttonRt.anchorMax;
+            rt.pivot = new Vector2(0f, 0.5f);
+            rt.anchoredPosition = buttonRt.anchoredPosition + new Vector2(buttonWidth * 0.5f + 20f, 0f);
+            rt.sizeDelta = new Vector2(520f, 90f);
+        }
+        else
+        {
+            rt.anchorMin = new Vector2(0.5f, 0f);
+            rt.anchorMax = new Vector2(0.5f, 0f);
+            rt.pivot = new Vector2(0.5f, 0f);
+            rt.anchoredPosition = new Vector2(0f, 130f);
+            rt.sizeDelta = new Vector2(760f, 60f);
+        }
+
+        TextMeshProUGUI tmp = go.GetComponent<TextMeshProUGUI>();
+        tmp.text = "";
+        tmp.fontSize = 34f;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.color = new Color(1f, 0.38f, 0.38f, 1f);
+        tmp.outlineWidth = 0.15f;
+        tmp.outlineColor = new Color32(0, 0, 0, 220);
+        tmp.raycastTarget = false;
+
+        go.SetActive(false);
+        提示文本 = tmp;
+        Debug.Log("[LoginUIControl] 提示文本未接线，已动态创建运行时提示文本。");
+    }
+
     /// <summary>显示提示信息，N秒后自动隐藏</summary>
     private void ShowMessage(string message)
     {
-        if (提示文本 != null) 提示文本.text = message;
-        if (提示信息框 != null)
+        if (提示文本 == null) EnsurePromptUI();
+        if (提示文本 != null)
         {
-            提示信息框.SetActive(true);
-            StartCoroutine(HideMessageAfterDelay(提示显示时长));
+            提示文本.text = message;
+            提示文本.gameObject.SetActive(true);
         }
+        if (提示信息框 != null) 提示信息框.SetActive(true);
+
+        StartCoroutine(HideMessageAfterDelay(提示显示时长));
         Debug.Log($"[LoginUIControl] 提示: {message}");
     }
 
     private IEnumerator HideMessageAfterDelay(float delay)
     {
         yield return new WaitForSecondsRealtime(delay);
-        if (提示信息框 != null && !isWaiting) 提示信息框.SetActive(false);
+        if (isWaiting) yield break;
+        if (提示信息框 != null) 提示信息框.SetActive(false);
+        else if (提示文本 != null) 提示文本.gameObject.SetActive(false);
     }
 
     // ════════════════════════════════════════════════════════════════

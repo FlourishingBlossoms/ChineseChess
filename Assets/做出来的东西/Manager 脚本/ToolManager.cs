@@ -106,7 +106,7 @@ public class ToolManager : MonoBehaviour
         float VecX = ToolManager.ChangeBackX(LogX);
         float VecY = ToolManager.ChangeBackY(LogY);
 
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
         {
             // 防御性检查：确保数组元素有效
             if (ChessManager.ChessArray[i] != null &&
@@ -129,7 +129,7 @@ public class ToolManager : MonoBehaviour
         // 安全检查
         if (obj == null) return -1;
 
-        for (int i = 0; i < 32; i++)
+        for (int i = 0; i < ChessManager.ChessArray.Length; i++)
         {
             // 检查数组元素不为空，且未死亡，且对象引用相等
             if (ChessManager.ChessArray[i] != null &&

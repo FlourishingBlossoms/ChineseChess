@@ -4,9 +4,15 @@ using UnityEngine;
 
 public class StartGame : MonoBehaviour
 {
+    // ★修复：场景里该测试脚本被挂了 2 份，确保只执行一次，避免重复打开本地 SQLite
+    private static bool s_initialized;
+
     // Start is called before the first frame update
     void Start()
     {
+        if (s_initialized) return;
+        s_initialized = true;
+
         TestDb();
         string dbPath = Application.dataPath + "/../Save/SaveData.db";
         SQLDBCommand dbCmd = new SQLDBCommand(dbPath); // 初始化（自动连接数据库）

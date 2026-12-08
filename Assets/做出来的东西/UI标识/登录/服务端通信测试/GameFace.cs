@@ -26,6 +26,12 @@ public class GameFace : MonoBehaviour
     public static string MyColor { get; set; } = "Red";
     public static string OpponentName { get; set; } = "";
 
+    // ★2026-11-30 EX 联机：由 RoomWaitUIControl 在开局倒计时后、加载场景前写入
+    //   EXMode=true 时 EX场景的 RTGameController 进入联机分支（动作走网络）
+    public static bool EXMode { get; set; } = false;
+    public static bool EXFillAI { get; set; } = false;   // 房间勾选了填充人机且对手缺席 → 黑方由房主端本地AI执子
+    public static string EXFillAIDifficulty { get; set; } = "Normal";   // ★2026-12-02 填充AI的强度（配置界面下拉框选择）
+
     // ★修复：重连UI操作不能在后台线程直接调Unity API
     //   OnReconnectStart 由 socket/Timer 后台线程调用 → 用标志位延迟到 Update 主线程执行
     private volatile bool pendingShowReconnect = false;
@@ -177,6 +183,25 @@ public class GameFace : MonoBehaviour
             // 继续路由到 LoginRequest 处理登录逻辑
         }
 
+        // ★新增：对局中重连 → 服务端下发当前棋谱（Reason=99），客户端重建棋盘。
+        //   放在 IsReconnecting 丢弃之前，保证重连登录与重同步包谁先到都能处理。
+        if (mainPack.Actioncode == ActionCode.GameOver
+            && mainPack.Gameoverpack != null
+            && mainPack.Gameoverpack.Reason == 99)
+        {
+            Debug.Log("[GameFace] 收到棋局重同步包（Reason=99）");
+            选择象棋 chess = FindObjectOfType<选择象棋>();
+            if (chess != null)
+            {
+                chess.ResyncFromMoveList(mainPack.Gameoverpack.Message);
+            }
+            else
+            {
+                Debug.LogWarning("[GameFace] 当前不在对局场景，无法应用棋局重同步。");
+            }
+            return;
+        }
+
         // ★新增：重连期间丢弃其他所有响应
         if (IsReconnecting)
         {
@@ -285,8 +310,8 @@ public class GameFace : MonoBehaviour
     /// ★修复：注销请求，传实例引用做比对
     /// 防止场景重载时旧 BaseRequest.OnDestroy 把新注册删了
     /// </summary>
-    public void RemoveRequest(ActionCode actionCode, BaseRequest request)
+    public void RemoveRequest(RequestCode requestCode, ActionCode actionCode, BaseRequest request)
     {
-        requestManager.RemoveRequest(actionCode, request);
+        requestManager.RemoveRequest(requestCode, actionCode, request);
     }
 }

@@ -60,7 +60,24 @@ public class AudioManager : MonoBehaviour
             return;
         }
         Instance = this;
+        // ★修复：AudioManager 在场景里是子物体，DontDestroyOnLoad 对非根物体无效。
+        //   先脱离父节点再持久化，否则切场景后 Instance 变 null、所有音效静默跳过。
+        if (transform.parent != null) transform.SetParent(null);
         DontDestroyOnLoad(gameObject);
+
+        // ★自动加载：Inspector 里没拖音频时，从 Resources 读取。
+        //   音频放在 Assets/Resources/Audio/SFX 与 Assets/Resources/Audio/BGM，
+        //   文件名即音效名（move/select/capture/click/check/win/lose/tick/...）。
+        // ★修复：场景里数组长度非 0 但元素全是 null 时，原来的 Length==0 判断不会触发。
+        if (SfxClips == null || SfxClips.Length == 0 || System.Array.TrueForAll(SfxClips, c => c == null))
+            SfxClips = Resources.LoadAll<AudioClip>("Audio/SFX");
+        if (BgmClips == null || BgmClips.Length == 0 || System.Array.TrueForAll(BgmClips, c => c == null))
+            BgmClips = Resources.LoadAll<AudioClip>("Audio/BGM");
+
+        if (SfxClips == null || SfxClips.Length == 0)
+            Debug.LogWarning("[AudioManager] 未找到音效：请确认 Assets/Resources/Audio/SFX 下有 wav/mp3。");
+        if (BgmClips == null || BgmClips.Length == 0)
+            Debug.LogWarning("[AudioManager] 未找到 BGM：请确认 Assets/Resources/Audio/BGM 下有 wav。");
 
         // 建立音效名字索引（AudioClip.name 不含扩展名）
         if (SfxClips != null)
@@ -77,9 +94,16 @@ public class AudioManager : MonoBehaviour
             }
 
         // BGM 索引（BGM 不需要变体）
+        // 资源文件名是 bgm_game / bgm_lobby，而代码里调用 PlayBgm("game") / PlayBgm("lobby")，
+        // 所以同时登记 "bgm_game" 和去掉 "bgm_" 前缀的别名。
         if (BgmClips != null)
             foreach (var c in BgmClips)
-                if (c != null) bgmMap[c.name] = c;
+            {
+                if (c == null) continue;
+                bgmMap[c.name] = c;
+                if (c.name.StartsWith("bgm_"))
+                    bgmMap[c.name.Substring(4)] = c;
+            }
 
         // BGM 专用音源（循环播放）
         bgmSource = gameObject.AddComponent<AudioSource>();

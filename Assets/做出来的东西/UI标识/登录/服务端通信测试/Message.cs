@@ -23,11 +23,23 @@ public class Message
         while (startindex >= 4)
         {
             int count = BitConverter.ToInt32(buffer, 0);
-            if (count <= 0 || count > buffer.Length - 4)
+            if (count < 0 || count > buffer.Length - 4)
             {
                 UnityEngine.Debug.LogWarning($"非法包长度: {count}，重置缓冲区");
                 startindex = 0;
                 break;
+            }
+
+            // ★2026-11-21 对齐服务端：count==0 是合法的0字节心跳包，不是错误。
+            //   Protobuf v3 默认值不序列化，全默认 MainPack 序列化后是0字节，
+            //   以前被判为"非法包长度"并重置缓冲区，可能吃掉后面的正常包。
+            if (count == 0)
+            {
+                // 静默跳过（与服务端"心跳包静默处理"一致，不刷日志）
+                int skip = startindex - 4;
+                if (skip > 0) Array.Copy(buffer, 4, buffer, 0, skip);
+                startindex = skip;
+                continue;
             }
 
             if (startindex >= count + 4)

@@ -48,6 +48,17 @@ public class FullscreenPanelFixer : MonoBehaviour
         ApplyStretch();
     }
 
+    /// <summary>
+    /// 运行时确保某个面板挂载了本组件（已挂则跳过）。
+    /// 供 UI 脚本在场景未手动挂载时自动补全屏适配。
+    /// </summary>
+    public static void Ensure(GameObject panel)
+    {
+        if (panel == null) return;
+        if (panel.GetComponent<FullscreenPanelFixer>() == null)
+            panel.AddComponent<FullscreenPanelFixer>();
+    }
+
     // ════════════════════════════════════════════════════════════════
     //  核心逻辑：把 RectTransform 设为全屏 stretch
     // ════════════════════════════════════════════════════════════════

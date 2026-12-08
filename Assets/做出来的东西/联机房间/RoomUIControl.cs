@@ -60,6 +60,23 @@ public class RoomUIControl : MonoBehaviour
     public TMP_Text 操作提示Text;
     private Coroutine 操作提示协程;
 
+    // ★2026-11-30 房间配置面板（UI 全部在 Editor 制作并接线，禁止代码生成 UI）：
+    //   流程：点击"创建房间" → OpenConfigPanel() 显示配置面板 → 确认后按配置创建。
+    //   接线清单见 Docs/EX模式联机_设计讲解.md 第13节。
+    [Header("★2026-11-30 房间配置面板（Editor制作接线）")]
+    public GameObject 房间配置面板;          // 面板根节点
+    public TMP_Text 配置模式文本;            // 显示当前所选模式
+    public TMP_Dropdown 模式下拉框;          // 0=经典回合制 1=EX实时对战
+    public Toggle 填充人机开关;              // 对手未加入时允许房主与AI开局（EX联机用）
+    public GameObject 人机强度组;            // 勾选填充人机时显示（含强度下拉框）
+    public TMP_Dropdown 人机强度下拉框;      // 简单/普通/困难/疯狂
+    public Toggle 允许悔棋开关;              // 是否允许悔棋（经典模式用；EX模式自动变灰）
+    public Button 邀请好友按钮;              // 占位按钮：点击提示"待完成"
+    public Button 确认创建按钮;              // 按当前配置创建房间
+    public Button 配置返回按钮;              // 返回多人操作/列表（不创建）
+    private int configSelectedMode = 0;      // 0=经典 1=EX（由模式下拉框驱动，保留兼容）
+    private bool configPanelWired = false;
+
     // ★新增：刷新按钮（通过 SetRefreshButton 设置）
     private Button 刷新按钮;
 
@@ -207,7 +224,9 @@ public class RoomUIControl : MonoBehaviour
                 BindWaitPanelCallbacks();
                 return true;
             }
-            Debug.LogError("[RoomUIControl] EnsureWaitPanelScript: 房间等待面板上未找到 RoomWaitUIControl 组件！请检查 Inspector 中等待面板是否挂了此脚本。");
+            // ★修复：本工程把 RoomWaitUIControl 放在大厅根物体上（单实例控制等待面板），
+            //   面板本身没有挂脚本属于正常设计；下面会用 FindObjectOfType 自愈，不再报 Error。
+            Debug.Log("[RoomUIControl] 房间等待面板上未挂 RoomWaitUIControl，改用场景中现有实例。");
         }
         else
         {
@@ -218,7 +237,7 @@ public class RoomUIControl : MonoBehaviour
         房间等待面板脚本 = FindObjectOfType<RoomWaitUIControl>();
         if (房间等待面板脚本 != null)
         {
-            Debug.LogWarning("[RoomUIControl] EnsureWaitPanelScript: 通过 FindObjectOfType 找到 RoomWaitUIControl（自愈成功）");
+            Debug.Log("[RoomUIControl] EnsureWaitPanelScript: 通过 FindObjectOfType 找到 RoomWaitUIControl（自愈成功）");
             if (房间等待面板 == null)
             {
                 房间等待面板 = 房间等待面板脚本.gameObject;
@@ -294,7 +313,10 @@ public class RoomUIControl : MonoBehaviour
         }
     }
 
-    /// <summary>创建房间</summary>
+    /// <summary>
+    /// 创建房间（★2026-11-30 改流：点击"创建房间"先进入房间配置面板，
+    /// 在面板中选模式/填充人机/允许悔棋，点"确认创建"才真正创建）
+    /// </summary>
     public void CreateRoom()
     {
         // ★v4.3：登录态校验
@@ -304,26 +326,100 @@ public class RoomUIControl : MonoBehaviour
             return;
         }
 
+        OpenConfigPanel();
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★2026-11-30 房间配置面板逻辑（UI 由 Editor 制作并接线，这里只挂逻辑）
+    // ════════════════════════════════════════════════════════════════
+
+    /// <summary>打开房间配置面板（隐藏 操作/列表/等待 三个面板）</summary>
+    public void OpenConfigPanel()
+    {
+        WireConfigPanel();
+        ShowPanel(null);                        // 隐藏操作/列表/等待
+        if (房间配置面板 != null) 房间配置面板.SetActive(true);
+        UpdateConfigUI();
+        Debug.Log("[RoomUIControl] 进入房间配置面板");
+    }
+
+    /// <summary>接线配置面板控件（幂等；UI 对象由 Editor 制作，未接线时只记日志跳过）</summary>
+    private void WireConfigPanel()
+    {
+        if (configPanelWired) return;
+        configPanelWired = true;
+        if (模式下拉框 != null) 模式下拉框.onValueChanged.AddListener(_ => UpdateConfigUI());
+        if (填充人机开关 != null) 填充人机开关.onValueChanged.AddListener(_ => UpdateConfigUI());
+        if (邀请好友按钮 != null) 邀请好友按钮.onClick.AddListener(OnInviteFriends);
+        if (确认创建按钮 != null) 确认创建按钮.onClick.AddListener(OnConfirmCreateRoom);
+        if (配置返回按钮 != null) 配置返回按钮.onClick.AddListener(OnConfigBack);
+        Debug.Log("[RoomUIControl] 房间配置面板控件已接线");
+    }
+
+    private void OnInviteFriends()
+    {
+        ShowOperationHint("邀请好友功能开发中，敬请期待");
+        Debug.Log("[RoomUIControl] 邀请好友：待完成功能");
+    }
+
+    /// <summary>
+    /// 刷新配置面板显示：
+    /// 模式文本跟随下拉框；EX 模式下"允许悔棋"变灰（EX 无悔棋概念）；
+    /// 勾选"填充人机"时显示人机强度下拉框组。
+    /// </summary>
+    private void UpdateConfigUI()
+    {
+        int mode = 模式下拉框 != null ? 模式下拉框.value : 0;
+        if (配置模式文本 != null)
+            配置模式文本.text = mode == 1 ? "当前模式：EX实时对战" : "当前模式：经典回合制";
+        if (允许悔棋开关 != null)
+            允许悔棋开关.interactable = mode == 0;      // ★EX 模式悔棋变灰
+        if (人机强度组 != null)
+            人机强度组.SetActive(填充人机开关 != null && 填充人机开关.isOn);
+    }
+
+    /// <summary>确认创建：收集配置 → SendCreateRoom（走原响应流程进等待面板）</summary>
+    private void OnConfirmCreateRoom()
+    {
         string roomName = "";
         if (房间名输入框 != null && !string.IsNullOrEmpty(房间名输入框.text))
-        {
             roomName = 房间名输入框.text;
-        }
         else
-        {
             roomName = LoginUIControl.CurrentAccount + "的房间";
+
+        int mode = 模式下拉框 != null ? 模式下拉框.value : 0;
+        bool fillAI = 填充人机开关 != null && 填充人机开关.isOn;
+        bool allowUndo = 允许悔棋开关 != null && 允许悔棋开关.isOn && mode == 0;
+
+        // ★填充人机时把选中的 AI 强度带给 EX 场景（简单/普通/困难/疯狂）
+        if (人机强度下拉框 != null)
+        {
+            string[] diffMap = { "Easy", "Normal", "Hard", "Lunatic" };
+            int idx = Mathf.Clamp(人机强度下拉框.value, 0, diffMap.Length - 1);
+            GameFace.EXFillAIDifficulty = diffMap[idx];
         }
+
+        if (房间配置面板 != null) 房间配置面板.SetActive(false);
+        ShowPanel(房间操作面板);
 
         EnsureRoomRequest();
         if (roomRequest != null)
         {
-            roomRequest.SendCreateRoom(roomName);
-            Debug.Log("[RoomUIControl] 正在创建房间: " + roomName);
+            roomRequest.SendCreateRoom(roomName, mode, fillAI, allowUndo);
+            Debug.Log($"[RoomUIControl] 按配置创建房间: {roomName} mode={mode} fillAI={fillAI} allowUndo={allowUndo} aiDiff={GameFace.EXFillAIDifficulty}");
         }
         else
         {
-            Debug.LogError("[RoomUIControl] CreateRoom 失败: roomRequest 为 null！");
+            Debug.LogError("[RoomUIControl] OnConfirmCreateRoom 失败: roomRequest 为 null！");
         }
+    }
+
+    /// <summary>返回多人操作/列表（不创建）</summary>
+    private void OnConfigBack()
+    {
+        if (房间配置面板 != null) 房间配置面板.SetActive(false);
+        ShowPanel(房间操作面板);
+        ShowOperationHint("已取消创建房间");
     }
 
     /// <summary>离开房间（本地主动触发）</summary>

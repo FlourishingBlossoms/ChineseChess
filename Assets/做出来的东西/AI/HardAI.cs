@@ -24,11 +24,6 @@ public class HardAI
     // ==================== 核心组件 ====================
     
     /// <summary>
-    /// 神经网络评估器
-    /// </summary>
-    private ChessNeuralNetwork neuralNetwork;
-    
-    /// <summary>
     /// 规则评估器
     /// </summary>
     private ChessEvaluator evaluator;
@@ -40,8 +35,9 @@ public class HardAI
     
     /// <summary>
     /// 置换表（缓存已评估的局面）
+    /// ★方案一：改为 Zobrist 哈希 + 深度/bound 标志（见 TranspositionTable.cs）
     /// </summary>
-    private Dictionary<string, float> transpositionTable;
+    private TranspositionTable transpositionTable;
     
     // ==================== 搜索参数 ====================
     
@@ -49,7 +45,7 @@ public class HardAI
     /// 搜索深度：4层（可以看2个完整回合）
     /// ★加强：考虑提升到5层（如果性能允许）
     /// </summary>
-    private const int SEARCH_DEPTH = 4;
+    private const int SEARCH_DEPTH = 5;
     
     /// <summary>
     /// 无穷大值
@@ -79,6 +75,12 @@ public class HardAI
     // 搜索到第N个走法后，减少搜索深度（因为排序靠后的走法通常不好）
     private const int LMR_THRESHOLD = 4;    // 第5个走法开始考虑减深
     private const int LMR_REDUCTION = 1;     // 减少1层深度
+
+    // ★方案一：Null-Move 剪枝参数（R=2，depth>=3 时启用）
+    private const int NULL_MOVE_R = 2;
+
+    // ★方案二B：蒸馏网络分与规则分的混合权重（0=纯规则，1=纯网络）
+    private const float NN_EVAL_WEIGHT = 0.35f;
     
     // ==================== 棋子价值表 ====================
     
@@ -168,10 +170,9 @@ public class HardAI
     
     public HardAI()
     {
-        neuralNetwork = new ChessNeuralNetwork();
         evaluator = new ChessEvaluator();
         random = new System.Random();
-        transpositionTable = new Dictionary<string, float>();
+        transpositionTable = new TranspositionTable();
         
         Debug.Log("[HardAI] 困难AI初始化完成，搜索深度: " + SEARCH_DEPTH);
     }
@@ -244,143 +245,189 @@ public class HardAI
     }
     
     // ==================== Minimax算法 ====================
-    
+
     /// <summary>
     /// Minimax算法核心
+    /// ★方案一升级：Zobrist 置换表（bound 标志）+ PVS 主变搜索 + Null-Move 剪枝 + LMR
     /// </summary>
-    private float Minimax(int depth, float alpha, float beta, bool isMaximizing)
+    private float Minimax(int depth, float alpha, float beta, bool isMaximizing, bool allowNull = true)
     {
         // 检查超时
         if ((System.DateTime.Now - searchStartTime).TotalMilliseconds > MAX_THINK_TIME)
         {
             isTimeout = true;
-            return EvaluateBoard(isMaximizing);
+            // ★2026-11-21 修复：叶子评估固定为黑方视角（与根一致），
+            //   旧代码按走子方取视角 → 奇数深度叶子符号翻转 → 送子主根因。
+            return EvaluateBoard(true);
         }
-        
+
         // 到达搜索深度
         if (depth == 0)
         {
             return QuiescenceSearch(alpha, beta, isMaximizing, 4);
         }
-        
-        // 置换表查询
-        string boardKey = GetBoardKey();
-        if (transpositionTable.TryGetValue(boardKey, out float cachedScore))
+
+        // ★方案一：Zobrist 哈希置换表查询（key 含走子方；深度/bound 决定是否可用）
+        ulong hash = Zobrist.ComputeHash(isMaximizing);
+        if (transpositionTable.TryProbe(hash, depth, alpha, beta, out float cachedScore))
         {
             return cachedScore;
         }
-        
+
         // 生成走法
         List<AIMove> moves = evaluator.GenerateAllLegalMoves(forBlack: isMaximizing);
-        
+
         // 没有合法走法
         if (moves.Count == 0)
         {
-            if (evaluator.IsInCheck(isMaximizing))
-            {
-                // 被将死，返回极差分数（考虑深度，越快被将死越差）
-                return isMaximizing ? -INFINITY + (SEARCH_DEPTH - depth) : INFINITY - (SEARCH_DEPTH - depth);
-            }
-            return 0f;  // 和棋
+            // ★2026-11-21 修复：中国象棋被将死"和"困毙都判负，走子方输；
+            //   旧代码困毙返回 0（和棋）会低估危险。分数固定黑方视角。
+            return isMaximizing ? -(INFINITY - (SEARCH_DEPTH - depth)) : (INFINITY - (SEARCH_DEPTH - depth));
         }
-        
+
+        // ★2026-11-21 修复 Null-Move 剪枝：旧条件照抄 negamax 写法但分数轴是
+        //   固定黑方视角，条件恰好写反——把"我方将被白吃"的分支剪成好棋（送子来源）。
+        if (allowNull && depth >= 3 && !evaluator.IsInCheck(isMaximizing) && HasMajorPieces(isMaximizing))
+        {
+            if (isMaximizing)
+            {
+                // 黑方弃一手 → 红方节点（同一黑方视角窗口）：
+                // 红方免费多走一手后黑方分仍 >= beta → 截断。
+                float s = Minimax(depth - 1 - NULL_MOVE_R, beta - 1, beta, false, false);
+                if (s >= beta) return beta;
+            }
+            else
+            {
+                // 红方弃一手 → 黑方节点：
+                // 黑方免费多走一手后黑方分仍 <= alpha → 截断。
+                float s = Minimax(depth - 1 - NULL_MOVE_R, alpha, alpha + 1, true, false);
+                if (s <= alpha) return alpha;
+            }
+        }
+
         // 走法排序（含Killer Move优先）
         moves = OrderMoves(moves, depth);
-        
-        float bestScore;
-        int moveIndex = 0; // ★新增：用于LMR
-        
-        if (isMaximizing)
+
+        float alphaOrig = alpha;
+        float betaOrig = beta;
+        float bestScore = isMaximizing ? -INFINITY : INFINITY;
+        int moveIndex = 0;
+        bool firstMove = true;
+
+        foreach (AIMove move in moves)
         {
-            bestScore = -INFINITY;
-            
-            foreach (AIMove move in moves)
+            SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
+
+            float score;
+            if (firstMove)
             {
-                SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
-                
-                float score;
-                // ★新增：LMR — 排序靠后的非吃子走法，减少搜索深度
-                if (moveIndex >= LMR_THRESHOLD && move.CaptureId < 0 && depth > 2)
+                // ★方案一：PVS——第一个走法（最可能的主变）用全窗口搜索
+                score = Minimax(depth - 1, alpha, beta, !isMaximizing);
+            }
+            else
+            {
+                // LMR：排序靠后的非吃子走法先减一层
+                bool lmr = moveIndex >= LMR_THRESHOLD && move.CaptureId < 0 && depth > 2;
+                int searchDepth = lmr ? depth - 1 - LMR_REDUCTION : depth - 1;
+
+                if (isMaximizing)
                 {
-                    // 先用减少的深度搜
-                    score = Minimax(depth - 1 - LMR_REDUCTION, alpha, beta, false);
-                    // 如果结果比预期好（接近alpha），用完整深度重新搜
-                    if (score > alpha)
+                    // 零窗口试探：只想知道“这步是否比 alpha 好”
+                    score = Minimax(searchDepth, alpha, alpha + 1, false);
+                    if (score > alpha && score < beta)
                     {
-                        score = Minimax(depth - 1, alpha, beta, false);
+                        // 试探失败于窗口内 → 减深过的先用完整深度零窗口重搜
+                        if (searchDepth < depth - 1)
+                            score = Minimax(depth - 1, alpha, alpha + 1, false);
+                        // 仍可能是主变 → 全窗口重搜拿精确分
+                        if (score > alpha && score < beta)
+                            score = Minimax(depth - 1, alpha, beta, false);
                     }
                 }
                 else
                 {
-                    score = Minimax(depth - 1, alpha, beta, false);
+                    score = Minimax(searchDepth, beta - 1, beta, true);
+                    if (score < beta && score > alpha)
+                    {
+                        if (searchDepth < depth - 1)
+                            score = Minimax(depth - 1, beta - 1, beta, true);
+                        if (score < beta && score > alpha)
+                            score = Minimax(depth - 1, alpha, beta, true);
+                    }
                 }
-                
-                UndoMove(move, oldVecX, oldVecY, wasDead);
-                
-                bestScore = Math.Max(bestScore, score);
-                alpha = Math.Max(alpha, score);
-                
+            }
+
+            UndoMove(move, oldVecX, oldVecY, wasDead);
+            firstMove = false;
+
+            if (isMaximizing)
+            {
+                if (score > bestScore) bestScore = score;
+                if (score > alpha) alpha = score;
+
                 // ★新增：记录Killer Move（产生剪枝的好走法）
-                if (beta <= alpha)
+                if (alpha >= beta)
                 {
                     if (move.CaptureId < 0) // 只记录非吃子走法
                         killerMoves[depth] = move;
                     break;
                 }
-                moveIndex++;
             }
-        }
-        else
-        {
-            bestScore = INFINITY;
-            
-            foreach (AIMove move in moves)
+            else
             {
-                SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
-                
-                float score;
-                if (moveIndex >= LMR_THRESHOLD && move.CaptureId < 0 && depth > 2)
-                {
-                    score = Minimax(depth - 1 - LMR_REDUCTION, alpha, beta, true);
-                    if (score < beta)
-                    {
-                        score = Minimax(depth - 1, alpha, beta, true);
-                    }
-                }
-                else
-                {
-                    score = Minimax(depth - 1, alpha, beta, true);
-                }
-                
-                UndoMove(move, oldVecX, oldVecY, wasDead);
-                
-                bestScore = Math.Min(bestScore, score);
-                beta = Math.Min(beta, score);
-                
+                if (score < bestScore) bestScore = score;
+                if (score < beta) beta = score;
+
                 if (beta <= alpha)
                 {
                     if (move.CaptureId < 0)
                         killerMoves[depth] = move;
                     break;
                 }
-                moveIndex++;
             }
+            moveIndex++;
         }
-        
-        // 存入置换表
-        transpositionTable[boardKey] = bestScore;
-        
+
+        // ★方案一：按截断情况写置换表（fail-soft bestScore + bound 标志）
+        TTFlag flag;
+        if (isMaximizing)
+            flag = bestScore >= betaOrig ? TTFlag.LowerBound
+                 : bestScore <= alphaOrig ? TTFlag.UpperBound
+                 : TTFlag.Exact;
+        else
+            flag = bestScore <= alphaOrig ? TTFlag.UpperBound
+                 : bestScore >= betaOrig ? TTFlag.LowerBound
+                 : TTFlag.Exact;
+        transpositionTable.Store(hash, depth, bestScore, flag);
+
         return bestScore;
     }
-    
+
+    /// <summary>★方案一：Null-Move 前提检查——走子方（forBlack 指定的一方）是否还有车/马/炮。</summary>
+    private bool HasMajorPieces(bool forBlack)
+    {
+        for (int i = 0; i < 32; i++)
+        {
+            ChessManager.Chess c = ChessManager.ChessArray[i];
+            if (c == null || c.Is_Dead) continue;
+            if (c.Is_Red == forBlack) continue;   // 不是走子方的棋子
+            if (c.Type == ChessManager.Chess.ChessType.车 ||
+                c.Type == ChessManager.Chess.ChessType.马 ||
+                c.Type == ChessManager.Chess.ChessType.炮)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>
     /// 静态搜索（Quiescence Search）
     /// 在搜索到底部后，继续搜索吃子走法，避免水平线效应
     /// </summary>
     private float QuiescenceSearch(float alpha, float beta, bool isMaximizing, int depth)
     {
-        // 静态评估
-        float standPat = EvaluateBoard(isMaximizing);
+        // ★2026-11-21 修复：standPat 与整棵树同轴（黑方视角），
+        //   旧代码按走子方取视角，红方节点的叶子符号是反的。
+        float standPat = EvaluateBoard(true);
         
         if (depth == 0)
             return standPat;
@@ -449,12 +496,7 @@ public class HardAI
     /// </summary>
     private float EvaluateBoard(bool forBlack)
     {
-        float score = 0f;
-        
-        // 神经网络评估
-        float nnScore = neuralNetwork.EvaluatePosition();
-        
-        // 规则评估
+        // 规则评估（centipawn）
         float ruleScore = 0f;
         
         for (int i = 0; i < 32; i++)
@@ -473,10 +515,18 @@ public class HardAI
                 ruleScore -= value;
         }
         
-        // 混合评估：神经网络60%，规则评估40%
-        score = nnScore * 0.6f + ruleScore * 0.004f;
-        
-        return forBlack ? -score : score;
+        // ★修复：不再使用未训练的神经网络。它的输出接近随机噪声，
+        //   原 *0.6 权重会淹没规则评估，导致 Hard 走棋很弱。
+        // ★方案二B：若 StreamingAssets/nn_weights.json 存在（Pikafish 蒸馏网络），
+        //   网络分与规则分按权重混合；文件缺失时自动回退纯规则评估。
+        if (NNEvaluator.IsAvailable)
+        {
+            float nnCp = NNEvaluator.EvaluatePositionRedCp();
+            float mixed = ruleScore * (1f - NN_EVAL_WEIGHT) + nnCp * NN_EVAL_WEIGHT;
+            return forBlack ? -mixed : mixed;
+        }
+
+        return forBlack ? -ruleScore : ruleScore;
     }
     
     private float GetPieceValue(ChessManager.Chess.ChessType type)
@@ -677,28 +727,10 @@ public class HardAI
     
     /// <summary>
     /// 获取棋盘状态键（用于置换表）
+    /// ★方案一：已废弃——改用 Zobrist.ComputeHash（见 TranspositionTable.cs），
+    /// 字符串 key 拼接慢且旧实现曾因缺坐标导致串分。
     /// </summary>
-    private string GetBoardKey()
-    {
-        System.Text.StringBuilder sb = new System.Text.StringBuilder();
-        
-        for (int i = 0; i < 32; i++)
-        {
-            ChessManager.Chess chess = ChessManager.ChessArray[i];
-            if (chess == null || chess.Is_Dead)
-            {
-                sb.Append("x");
-            }
-            else
-            {
-                sb.Append((int)chess.Type);
-                sb.Append(chess.Is_Red ? "R" : "B");
-            }
-        }
-        
-        return sb.ToString();
-    }
-    
+
     private void SimulateMove(AIMove move, out float oldVecX, out float oldVecY, out bool wasDead)
     {
         ChessManager.Chess movingPiece = ChessManager.ChessArray[move.FromChessId];

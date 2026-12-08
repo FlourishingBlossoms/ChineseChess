@@ -79,6 +79,9 @@ public class 选择象棋 : MonoBehaviour
     // ==================== 棋盘与动画变量 ====================
     public Transform ChessBoardTransform;  // 棋盘Transform(Inspector拖拽，坐标转换用)
     private int pendingCaptureID = -1;     // 动画结束后要隐藏的被吃棋子ID
+    private float moveAnimStartTime;       // 本次移动动画开始时间
+    private bool moveAnimTimerStarted;     // 是否已记录本次动画开始时间
+    private const float MOVE_ANIM_MIN_TIME = 0.12f; // 最短动画时长，避免近距离走子像瞬移
 
     // ==================== AI相关变量 ====================
     private bool isAIThinking = false;     // AI正在思考标志
@@ -151,6 +154,11 @@ public class 选择象棋 : MonoBehaviour
 
         Instance = this;
         IsRedTurn = true;
+
+        // ★修复：结构体默认 ChessId=0（不是 -1），开局若直接点悔棋会把 0 号棋子
+        //   当成有效记录乱移。这里显式清空，保证只有真正走过棋才允许悔棋。
+        RedStep.ChessId = -1;
+        BlackStep.ChessId = -1;
 
         // ★调试：检查关键 Inspector 字段
         Debug.Log($"[选择象棋] Inspector引用: WorringSign1={(WorringSign1 != null ? "OK" : "NULL!")}, " +
@@ -286,17 +294,29 @@ public class 选择象棋 : MonoBehaviour
             return;  // 本帧不再处理玩家点击
         }
 
+        // 非动画帧清掉动画计时标记，下一轮走子重新计时
+        if (!AllowMove) moveAnimTimerStarted = false;
+
         // ========== 阶段2: 移动动画播放 ==========
         if (AllowMove)
         {
-            // 向目标位置移动
-            SelectedChessObj.transform.position = Vector3.MoveTowards(
-                SelectedChessObj.transform.position, ClickPosition, Time.deltaTime * 10);
+            // 记录动画开始时间（最短 0.12 秒，避免 0.5 格近距离走子像瞬移）
+            if (!moveAnimTimerStarted)
+            {
+                moveAnimStartTime = Time.time;
+                moveAnimTimerStarted = true;
+            }
 
-            // 到达目标
-            if (Vector3.Distance(SelectedChessObj.transform.position, ClickPosition) < 0.1f)
+            // 向目标位置移动（速度 10，按用户要求恢复）
+            SelectedChessObj.transform.position = Vector3.MoveTowards(
+                SelectedChessObj.transform.position, ClickPosition, Time.deltaTime * 10f);
+
+            // 到达目标，且至少播放 MOVE_ANIM_MIN_TIME 秒
+            if (Vector3.Distance(SelectedChessObj.transform.position, ClickPosition) < 0.1f &&
+                Time.time - moveAnimStartTime >= MOVE_ANIM_MIN_TIME)
             {
                 SelectedChessObj.transform.position = ClickPosition;
+                moveAnimTimerStarted = false;
                 ChessManager.ChessArray[SelectedID1].Vec_X = LocalTargetPos.x;
                 ChessManager.ChessArray[SelectedID1].Vec_Y = LocalTargetPos.y;
 
@@ -336,6 +356,9 @@ public class 选择象棋 : MonoBehaviour
         }
 
         // ========== 阶段3: 玩家鼠标点击 ==========
+        // ★AI 搜索在线程池运行时，主线程不能改棋盘，也不能让玩家替黑方走棋
+        if (isAIThinking) return;
+
         if (Input.GetMouseButtonDown(0) && !gameOver)
         {
             // ★新增：网络模式下，不是你的回合就不让操作
@@ -532,8 +555,21 @@ public class 选择象棋 : MonoBehaviour
     /// <returns>true=合法, false=非法</returns>
     public static bool CheckMoveRules(int selectedId, float VecX, float VecY, int destroyId)
     {
+        // ★修复：selectedId 必须落在 ChessArray 范围内
+        if (selectedId < 0 || selectedId >= ChessManager.ChessArray.Length) return false;
+
         int targetLogX = ToolManager.ChangeToLineX(VecX);
         int targetLogY = ToolManager.ChangeToLineY(VecY);
+
+        // ★修复：ChangeToLineX/Y 在坐标落在容差缝隙时会返回 -1，
+        //   车/炮的"同行同列"检测会把 -1 当成合法目标，导致棋子瞬移到棋盘外（第9行）。
+        //   这里统一拒绝越界坐标。
+        if (targetLogX < 0 || targetLogX > 8 || targetLogY < 0 || targetLogY > 9)
+        {
+            Debug.LogWarning($"[选择象棋] 目标坐标越界: ({targetLogX},{targetLogY})，已拦截");
+            return false;
+        }
+
         ChessManager.Chess chess = ChessManager.ChessArray[selectedId];
         bool ruleValid = false;
 
@@ -602,43 +638,157 @@ public class 选择象棋 : MonoBehaviour
     /// </summary>
     public void UndoMove()
     {
-        // 防御：动画播放中 或 AI思考中 禁止悔棋
-        if (Instance.AllowMove || Instance.IsAIThinkingState) return;
-        // 必须双方都有记录才能同时撤销
-        if (RedStep.ChessId == -1 || BlackStep.ChessId == -1) return;
-
-        // 1. 撤销红方棋子移动(回到起点)
-        ChessManager.Chess redChess = ChessManager.ChessArray[RedStep.ChessId];
-        redChess.Obj.transform.localPosition = new Vector3(ChangeBackX(RedStep.StartLogX), ChangeBackY(RedStep.StartLogY), -2f);
-        redChess.Vec_X = redChess.Obj.transform.localPosition.x;
-        redChess.Vec_Y = redChess.Obj.transform.localPosition.y;
-
-        // 2. 撤销黑方棋子移动(回到起点)
-        ChessManager.Chess blackChess = ChessManager.ChessArray[BlackStep.ChessId];
-        blackChess.Obj.transform.localPosition = new Vector3(ChangeBackX(BlackStep.StartLogX), ChangeBackY(BlackStep.StartLogY), -2f);
-        blackChess.Vec_X = blackChess.Obj.transform.localPosition.x;
-        blackChess.Vec_Y = blackChess.Obj.transform.localPosition.y;
-
-        // 3. 复活红方被吃的子(如果有)
-        if (RedStep.KillOthers && RedStep.KilledId != -1)
+        // 防御：动画播放中 / 已结算 禁止悔棋
+        if (AllowMove)
         {
-            ChessManager.Chess capturedRed = ChessManager.ChessArray[RedStep.KilledId];
-            capturedRed.Is_Dead = false;
-            capturedRed.Obj.transform.localPosition = new Vector3(ChangeBackX(RedStep.LogX), ChangeBackY(RedStep.LogY), -2f);
-            capturedRed.Obj.SetActive(true);
+            Debug.LogWarning("[悔棋] 动画播放中，暂不能悔棋");
+            return;
+        }
+        if (gameOver)
+        {
+            Debug.LogWarning("[悔棋] 游戏已结束，不能悔棋");
+            return;
         }
 
-        // 4. 复活黑方被吃的子(如果有)
-        if (BlackStep.KillOthers && BlackStep.KilledId != -1)
+        // ★2026-11-19 简化：AI 思考期间直接禁止悔棋。
+        //   原因：搜索线程会临时改写 ChessArray，取消/回退的时序稍有偏差
+        //   就会让 Update 重新启动一次 AI，表现为“悔棋后 AI 多走一步”。
+        //   等 AI 走完动画（isAIThinking=false）后再悔棋，逻辑最简单也最稳。
+        if (isAIThinking)
         {
-            ChessManager.Chess capturedBlack = ChessManager.ChessArray[BlackStep.KilledId];
-            capturedBlack.Is_Dead = false;
-            capturedBlack.Obj.transform.localPosition = new Vector3(ChangeBackX(BlackStep.LogX), ChangeBackY(BlackStep.LogY), -2f);
-            capturedBlack.Obj.SetActive(true);
+            Debug.LogWarning("[悔棋] AI思考中，禁止悔棋；请等 AI 走完这一步");
+            return;
         }
 
-        // 5. 清理UI状态并重置记录
-        Instance.ClearSelectionUI();
+        // 红方刚走、AI 还没开始（或已被安全网拦截）：只有红方一步，直接撤回。
+        if (!IsRedTurn)
+        {
+            if (RedStep.ChessId >= 0 && RedStep.ChessId < ChessManager.ChessArray.Length)
+            {
+                Debug.Log("[悔棋] 只有红方一步，直接撤回红方");
+                ApplyUndo(false);
+            }
+            else
+            {
+                Debug.LogWarning($"[悔棋] 当前不是红方回合，暂不能悔棋 (Red={RedStep.ChessId}, Black={BlackStep.ChessId})");
+            }
+            return;
+        }
+
+        if (RedStep.ChessId < 0 || RedStep.ChessId >= ChessManager.ChessArray.Length)
+        {
+            Debug.LogWarning("[悔棋] 没有可撤销的红方记录");
+            return;
+        }
+
+        bool hasBlack = BlackStep.ChessId >= 0 && BlackStep.ChessId < ChessManager.ChessArray.Length;
+        if (!hasBlack)
+        {
+            Debug.Log("[悔棋] 黑方没有可撤销记录，只撤回红方");
+            ApplyUndo(false);
+            return;
+        }
+
+        ApplyUndo(true);
+    }
+
+    /// <summary>
+    /// 执行悔棋。includeBlack=false 时只撤红方一步（AI 还没走/走步被拦截）。
+    /// 顺序：先复活被吃子，再把双方棋子移回起点，最后清理 UI/计时/回合。
+    /// </summary>
+    private void ApplyUndo(bool includeBlack)
+    {
+        // 1. 复活红方吃掉的棋子（黑子），放回红方落点
+        if (RedStep.KillOthers && RedStep.KilledId >= 0 &&
+            RedStep.KilledId < ChessManager.ChessArray.Length)
+        {
+            ChessManager.Chess captured = ChessManager.ChessArray[RedStep.KilledId];
+            if (captured != null)
+            {
+                captured.Is_Dead = false;
+                captured.Vec_X = ChangeBackX(RedStep.LogX);
+                captured.Vec_Y = ChangeBackY(RedStep.LogY);
+                if (captured.Obj != null)
+                {
+                    captured.Obj.transform.localPosition = new Vector3(captured.Vec_X, captured.Vec_Y, -2f);
+                    captured.Obj.SetActive(true);
+                }
+            }
+        }
+
+        // 2. 复活黑方吃掉的棋子（红子），放回黑方落点
+        if (includeBlack && BlackStep.KillOthers && BlackStep.KilledId >= 0 &&
+            BlackStep.KilledId < ChessManager.ChessArray.Length)
+        {
+            ChessManager.Chess captured = ChessManager.ChessArray[BlackStep.KilledId];
+            if (captured != null)
+            {
+                captured.Is_Dead = false;
+                captured.Vec_X = ChangeBackX(BlackStep.LogX);
+                captured.Vec_Y = ChangeBackY(BlackStep.LogY);
+                if (captured.Obj != null)
+                {
+                    captured.Obj.transform.localPosition = new Vector3(captured.Vec_X, captured.Vec_Y, -2f);
+                    captured.Obj.SetActive(true);
+                }
+            }
+        }
+
+        // 3. 红子退回起点（如果该子刚被吃，此时已复活）
+        if (RedStep.ChessId >= 0 && RedStep.ChessId < ChessManager.ChessArray.Length)
+        {
+            ChessManager.Chess redChess = ChessManager.ChessArray[RedStep.ChessId];
+            if (redChess != null)
+            {
+                redChess.Is_Dead = false;
+                redChess.Vec_X = ChangeBackX(RedStep.StartLogX);
+                redChess.Vec_Y = ChangeBackY(RedStep.StartLogY);
+                if (redChess.Obj != null)
+                {
+                    redChess.Obj.transform.localPosition = new Vector3(redChess.Vec_X, redChess.Vec_Y, -2f);
+                    redChess.Obj.SetActive(true);
+                }
+            }
+        }
+
+        // 4. 黑子退回起点
+        if (includeBlack && BlackStep.ChessId >= 0 &&
+            BlackStep.ChessId < ChessManager.ChessArray.Length)
+        {
+            ChessManager.Chess blackChess = ChessManager.ChessArray[BlackStep.ChessId];
+            if (blackChess != null)
+            {
+                blackChess.Is_Dead = false;
+                blackChess.Vec_X = ChangeBackX(BlackStep.StartLogX);
+                blackChess.Vec_Y = ChangeBackY(BlackStep.StartLogY);
+                if (blackChess.Obj != null)
+                {
+                    blackChess.Obj.transform.localPosition = new Vector3(blackChess.Vec_X, blackChess.Vec_Y, -2f);
+                    blackChess.Obj.SetActive(true);
+                }
+            }
+        }
+
+        // 5. 清理选择/动画/计时/回合/警告状态
+        pendingCaptureID = -1;
+        AllowMove = false;
+        SelectedID = -1;
+        SelectedID1 = -1;
+        SelectedChessObj = null;
+        IsRedTurn = true;
+        MyMoveTimer = MOVE_TIME_LIMIT;
+        IsTimerRunning = false;
+        lastTickSecond = -1;
+        moveAnimTimerStarted = false;
+
+        IsIllegal = false;
+        IsIllegal2 = false;
+        TimeCounter = 0f;
+        TimeCounter2 = 0f;
+        if (WorringSign1 != null) WorringSign1.SetActive(false);
+        if (WorringSign2 != null) WorringSign2.SetActive(false);
+        if (选择棋子 != null) 选择棋子.SetActive(false);
+
         RedStep.ChessId = -1;
         BlackStep.ChessId = -1;
     }
@@ -727,7 +877,8 @@ public class 选择象棋 : MonoBehaviour
         ClickPosition = new Vector3(worldPos.x, worldPos.y, -2f);
 
         // 记录步骤(对手走的是对方颜色)
-        SaveStep(!IsRedTurn, fromX, fromY, toX, toY, chessId, captureId >= 0, captureId);
+        // ★修复：此时 IsRedTurn 仍是刚走棋的对手颜色，取反会记到错误一方
+        SaveStep(IsRedTurn, fromX, fromY, toX, toY, chessId, captureId >= 0, captureId);
 
         // 更新逻辑坐标
         chess.Vec_X = LocalTargetPos.x;
@@ -998,7 +1149,8 @@ public class 选择象棋 : MonoBehaviour
         }
         Time.timeScale = 1f;
         Debug.Log("[选择象棋] 重载游戏场景（再来一局）");
-        SceneLoader.LoadScene("ChessGame");
+        // ★修复：Build Settings 中不存在 ChessGame 场景，联机对局场景名为「联机游戏界面」
+        SceneLoader.LoadScene("联机游戏界面");
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -1010,6 +1162,16 @@ public class 选择象棋 : MonoBehaviour
     private void UpdateMoveTimer()
     {
         if (gameOver) { IsTimerRunning = false; return; }
+
+        // ★修复：单人/AI/本地场景若没有配置计时 UI（Slider 未挂），不启用超时。
+        //   否则玩家思考超过 30 秒会被无提示跳过回合（结题演示事故）。
+        //   联机场景不受影响；以后在 Editor 给单人场景补上 Slider 后会自动恢复计时。
+        if (gameMode != GameMode.Network &&
+            (游戏界面UI.Instance == null || !游戏界面UI.Instance.HasTimerUI))
+        {
+            IsTimerRunning = false;
+            return;
+        }
 
         // ★音效：最后5秒每秒一声滴答
         //   计时器刚被重置为满值时重新起算（MyMoveTimer回到MOVE_TIME_LIMIT的那一刻）
@@ -1150,18 +1312,48 @@ public class 选择象棋 : MonoBehaviour
     private IEnumerator AIThinkCoroutine()
     {
         isAIThinking = true;
+        // 新一轮 AI 走棋先清掉上一轮黑步；若 AI 没走出合法棋，
+        // BlackStep 保持 -1，悔棋不会错配红步。
+        BlackStep.ChessId = -1;
         Debug.Log("[AI] 开始思考...");
         yield return new WaitForSeconds(aiThinkDelay);
 
-        // 调用 AIManager 获取最佳走法
-        AIMove bestMove = AIManager.Instance.GetBestMove();
+        // ★Lunatic 走 LLM（异步）；其他难度或 LLM 失败走本地搜索
+        AIMove bestMove = AIMove.Empty;
+        bool aiDone = false;
+        AIManager aiManager = AIManager.Instance;
+
+        if (aiManager != null)
+        {
+            aiManager.GetBestMoveAsync(m => { bestMove = m; aiDone = true; });
+
+            // LLM 超时 20s + 本地兜底 5s，留 40s 总上限
+            float waitStart = Time.realtimeSinceStartup;
+            while (!aiDone && Time.realtimeSinceStartup - waitStart < 40f)
+            {
+                if (gameOver || IsReplayMode) { isAIThinking = false; yield break; }
+                yield return null;
+            }
+        }
+        else
+        {
+            Debug.LogError("[AI] AIManager.Instance 为空，无法决策");
+            isAIThinking = false;
+            yield break;
+        }
+
+        if (!aiDone)
+        {
+            Debug.LogWarning("[AI] AI 决策超时（40秒），本回合跳过");
+            isAIThinking = false;
+            yield break;
+        }
 
         if (!bestMove.IsValid)
         {
             Debug.Log("[AI] 没有有效走法，AI被将死或困毙");
             isAIThinking = false;
             // AI（黑方）无路可走 → 红方胜
-            // 直接调用 CheckCheckmate 会因为 IsRedTurn 还是 false（黑方回合）而正确判断
             gameOver = true;
             死亡检查 dc = FindObjectOfType<死亡检查>();
             if (dc != null) dc.ShowResult(1);
@@ -1231,40 +1423,16 @@ public class 选择象棋 : MonoBehaviour
         // 7. 提前更新逻辑坐标(防止路径判断出错)
         chess.Vec_X = LocalTargetPos.x;
         chess.Vec_Y = LocalTargetPos.y;
+
+        // ★修复：AI 不再自己跑一套移动循环，只设置动画状态，交给 Update 的统一动画块。
+        //   原实现 AI 循环和 Update 同时 MoveTowards，速度翻倍 → AI 棋子看起来瞬移/双重结算。
+        //   动画开始前先把回合交给红方，Update 动画结束时的 CheckCheckmate 才会检查红方。
+        IsRedTurn = true;
         AllowMove = true;
         SelectedID1 = move.FromChessId;
 
-        // 8. AI独立运行移动动画(避免与Update冲突)
-        while (AllowMove)
-        {
-            SelectedChessObj.transform.position = Vector3.MoveTowards(
-                SelectedChessObj.transform.position, ClickPosition, Time.deltaTime * 10);
-
-            if (Vector3.Distance(SelectedChessObj.transform.position, ClickPosition) < 0.1f)
-            {
-                SelectedChessObj.transform.position = ClickPosition;
-
-                // 动画结束时隐藏被吃的棋子
-                if (pendingCaptureID != -1)
-                {
-                    if (ChessManager.ChessArray[pendingCaptureID] != null &&
-                        ChessManager.ChessArray[pendingCaptureID].Obj != null)
-                        ChessManager.ChessArray[pendingCaptureID].Obj.SetActive(false);
-                    pendingCaptureID = -1;
-                }
-                AllowMove = false;
-            }
-            yield return null;
-        }
-
-        // 9. 清理状态，换回红方回合
-        SelectedID1 = -1;
-        SelectedChessObj = null;
-        IsRedTurn = true;
-
-        // ★新增：AI走棋后，检查红方是否被将死/困毙
-        CheckGameOver();
-        CheckCheckmate();
+        // 等待 Update 完成动画；吃子隐藏/音效/将死检测都由 Update 统一处理
+        while (AllowMove) yield return null;
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -1336,9 +1504,18 @@ public class 选择象棋 : MonoBehaviour
     public void InitReplayBoard()
     {
         Debug.Log("[选择象棋] InitReplayBoard() 开始重置棋盘到开局位置");
+        ResetBoardToStart(true);
+        Debug.Log("[选择象棋] 回放初始化完成，棋盘已重置到开局");
+    }
 
-        IsReplayMode = true;
-        gameOver = true;  // 禁止正常游戏逻辑
+    /// <summary>
+    /// 把 32 个棋子重置到开局位置。
+    /// replayMode=true：回放模式（禁止正常游戏逻辑）；false：联机重连重同步。
+    /// </summary>
+    private void ResetBoardToStart(bool replayMode)
+    {
+        IsReplayMode = replayMode;
+        gameOver = replayMode;
 
         int aliveCount = 0, nullCount = 0;
         for (int i = 0; i < ChessManager.ChessArray.Length; i++)
@@ -1358,13 +1535,78 @@ public class 选择象棋 : MonoBehaviour
                 chess.Obj.transform.localPosition = new Vector3(chess.InitX, chess.InitY, -2f);
         }
 
-        // 清理选择状态
+        // 清理选择/动画/计时/悔棋状态
         SelectedID = -1;
         SelectedID1 = -1;
         AllowMove = false;
+        pendingCaptureID = -1;
+        IsTimerRunning = false;
+        MyMoveTimer = MOVE_TIME_LIMIT;
+        RedStep.ChessId = -1;
+        BlackStep.ChessId = -1;
         if (选择棋子 != null) 选择棋子.SetActive(false);
 
-        Debug.Log($"[选择象棋] 回放初始化完成: 存活={aliveCount}, 空={nullCount}，棋盘已重置到开局");
+        Debug.Log($"[选择象棋] 棋盘重置完成(replay={replayMode}): 存活={aliveCount}, 空={nullCount}");
+    }
+
+    /// <summary>
+    /// 联机重连重同步：按服务端下发的棋谱重建棋盘（不进入回放模式）。
+    /// moveList 格式：fx,fy,tx,ty,chessId,captureId,playerColor;...
+    /// </summary>
+    public void ResyncFromMoveList(string moveList)
+    {
+        if (string.IsNullOrEmpty(moveList))
+        {
+            Debug.LogWarning("[选择象棋] 重同步棋谱为空，忽略。");
+            return;
+        }
+
+        ResetBoardToStart(false);
+
+        int applied = 0;
+        int lastPlayerColor = 0;
+
+        foreach (string step in moveList.Split(';'))
+        {
+            if (string.IsNullOrWhiteSpace(step)) continue;
+            string[] p = step.Split(',');
+            if (p.Length < 7) continue;
+
+            if (!int.TryParse(p[0], out int fx) ||
+                !int.TryParse(p[1], out int fy) ||
+                !int.TryParse(p[2], out int tx) ||
+                !int.TryParse(p[3], out int ty) ||
+                !int.TryParse(p[4], out int chessId) ||
+                !int.TryParse(p[5], out int captureId) ||
+                !int.TryParse(p[6], out int playerColor))
+                continue;
+
+            lastPlayerColor = playerColor;
+
+            // ChessId=-1 是超时跳过步：只影响轮次，不移动棋子
+            if (chessId < 0) continue;
+
+            ReplayMove(fx, fy, tx, ty, chessId, captureId);
+            applied++;
+        }
+
+        gameOver = false;
+        IsReplayMode = false;
+
+        // 最后一步是谁走的 → 下一步轮到对方
+        if (lastPlayerColor == 1) IsRedTurn = false;
+        else if (lastPlayerColor == 2) IsRedTurn = true;
+
+        bool myTurn = (myColor == PlayerColor.Red && IsRedTurn) ||
+                      (myColor == PlayerColor.Black && !IsRedTurn);
+        AllowMove = myTurn;
+        MyMoveTimer = MOVE_TIME_LIMIT;
+        IsTimerRunning = false;
+        SelectedID = -1;
+        SelectedID1 = -1;
+        if (选择棋子 != null) 选择棋子.SetActive(false);
+
+        Debug.Log($"[选择象棋] 棋局重同步完成: 应用 {applied} 步，轮到{(IsRedTurn ? "红方" : "黑方")}，本地可走={myTurn}");
     }
 
     /// <summary>

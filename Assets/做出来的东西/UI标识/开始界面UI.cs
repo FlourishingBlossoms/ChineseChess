@@ -99,6 +99,9 @@ public class 开始界面UI : MonoBehaviour
     private bool isLoggedIn = false;
     private string pendingMode = "";
 
+    // ★EX模式标志：为 true 时难度按钮加载 EX模式游戏界面（资源实时对战）
+    private bool exMode = false;
+
     // 动画状态
     private bool isLoginAnimating = false;
     private bool isLoading = false;
@@ -198,7 +201,46 @@ public class 开始界面UI : MonoBehaviour
             ShowOnlyPanel(初始界面);
         }
 
+        // ★修复：从回放场景返回时，直接打开历史记录面板（而不是停在初始界面）
+        if (PlayerPrefs.GetInt("OpenHistoryOnLoad", 0) == 1)
+        {
+            PlayerPrefs.DeleteKey("OpenHistoryOnLoad");
+            PlayerPrefs.Save();
+            StartCoroutine(OpenHistoryAfterFrame());
+        }
+
         Debug.Log("[开始界面UI] 初始化完成");
+    }
+
+    private IEnumerator OpenHistoryAfterFrame()
+    {
+        yield return null;   // 等本帧所有 Start/OnEnable 完成
+        OpenHistoryPanel();
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    //  ★2026-11-21 ESC 键：登录浮层开着 → 先收起浮层；
+    //    否则任意面板（单人难度/双人房间/EX/历史记录）→ 返回初始界面。
+    //  已在初始界面时 ESC 不做任何事（防止误触退出）。
+    // ════════════════════════════════════════════════════════════════
+    private void Update()
+    {
+        if (!Input.GetKeyDown(KeyCode.Escape)) return;
+
+        // 登录浮层显示中 → 收起浮层（不切面板）
+        if (登录界面 != null && 登录界面.activeSelf && !isLoginAnimating)
+        {
+            StartCoroutine(HideLoginPanelCoroutine());
+            Debug.Log("[开始界面UI] ESC 收起登录浮层");
+            return;
+        }
+
+        // 其它面板 → 返回初始界面
+        if (初始界面 != null && !初始界面.activeSelf)
+        {
+            ShowOnlyPanel(初始界面);
+            Debug.Log("[开始界面UI] ESC 返回初始界面");
+        }
     }
 
 
@@ -223,6 +265,7 @@ public class 开始界面UI : MonoBehaviour
     private void OnSinglePlayerClicked()
     {
         Debug.Log("[开始界面UI] 选择单人模式");
+        exMode = false;
         PlayerPrefs.SetString("GameMode", "Single");  // ★修复：设置游戏模式
         ShowOnlyPanel(单人);
     }
@@ -254,7 +297,10 @@ public class 开始界面UI : MonoBehaviour
             ShowLoginPanelSmooth();
             return;
         }
-        ShowOnlyPanel(EX);
+        // ★EX模式：EX 面板目前只有一个占位文本，复用单人难度选择面板；
+        //   选难度后 LoadDifficulty 会加载 EX模式游戏界面 场景。
+        exMode = true;
+        ShowOnlyPanel(单人);
     }
     private void OnHistoryReplyClicked()
     {
@@ -266,6 +312,12 @@ public class 开始界面UI : MonoBehaviour
             ShowLoginPanelSmooth();
             return;
         }
+        OpenHistoryPanel();
+    }
+
+    /// <summary>显示历史记录面板并刷新列表（登录前后共用）</summary>
+    private void OpenHistoryPanel()
+    {
         ShowOnlyPanel(历史记录界面);
 
         // ★修复：显示面板后主动触发查询对局列表
@@ -325,32 +377,40 @@ public class 开始界面UI : MonoBehaviour
         // 收起登录浮层
         HideLoginPanelSmooth();
 
-        // 执行 pendingMode
-        //if (!string.IsNullOrEmpty(pendingMode))
-        //{
-        //    string mode = pendingMode;
-        //    pendingMode = "";
+        // ★修复：登录成功后继续执行用户刚才点击的入口，不再停在初始界面。
+        //   等浮层收起动画结束再切面板，避免两个面板动画/层级冲突。
+        if (!string.IsNullOrEmpty(pendingMode))
+            StartCoroutine(ApplyPendingModeAfterLogin());
+    }
 
-        //    switch (mode)
-        //    {
-        //        case "ModeSelect":
-        //            ShowModeSelect();
-        //            break;
-        //        case "Single":
-        //            ShowOnlyPanel(单人);
-        //            break;
-        //        case "Multi":
-        //            ShowOnlyPanel(双人);
-        //            if (roomUIControl != null)
-        //            {
-        //                roomUIControl.ShowOperatePanel();
-        //            }
-        //            break;
-        //        case "EX":
-        //            ShowOnlyPanel(EX);
-        //            break;
-        //    }
-        //}
+    private IEnumerator ApplyPendingModeAfterLogin()
+    {
+        yield return new WaitForSecondsRealtime(0.22f);
+        if (string.IsNullOrEmpty(pendingMode)) yield break;
+
+        string mode = pendingMode;
+        pendingMode = "";
+
+        switch (mode)
+        {
+            case "Single":
+                ShowOnlyPanel(单人);
+                break;
+            case "Multi":
+                ShowOnlyPanel(双人);
+                if (roomUIControl != null)
+                {
+                    roomUIControl.ShowOperatePanel();
+                }
+                break;
+            case "EX":
+                exMode = true;
+                ShowOnlyPanel(单人);
+                break;
+            case "History":
+                OpenHistoryPanel();
+                break;
+        }
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -460,10 +520,11 @@ public class 开始界面UI : MonoBehaviour
     /// <param name="difficulty">"Easy" / "Normal" / "Hard" / "Lunatic"</param>
     private void LoadDifficulty(string difficulty)
     {
-        Debug.Log($"[开始界面UI] 选择难度: {difficulty}");
+        Debug.Log($"[开始界面UI] 选择难度: {difficulty}" + (exMode ? "（EX模式）" : ""));
         PlayerPrefs.SetString("GameMode", "Single");
         PlayerPrefs.SetString("Difficulty", difficulty);
-        StartCoroutine(LoadSceneCoroutine("游戏界面"));
+        // ★EX模式：加载 EX模式游戏界面（资源实时对战），否则加载经典回合制游戏界面
+        StartCoroutine(LoadSceneCoroutine(exMode ? "EX模式游戏界面" : "游戏界面"));
     }
 
     // ════════════════════════════════════════════════════════════════

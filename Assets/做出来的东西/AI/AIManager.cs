@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 
 /// <summary>
@@ -39,9 +40,13 @@ public class AIManager : MonoBehaviour
     
     private void Start()
     {
-        // 从PlayerPrefs获取当前难度设置
+        // 从PlayerPrefs获取当前难度设置（游戏界面UI 的 Start 顺序不确定，加 PlayerPrefs 兜底）
         currentDifficulty = 游戏界面UI.Difficulty;
-        
+        if (string.IsNullOrEmpty(currentDifficulty))
+            currentDifficulty = PlayerPrefs.GetString("Difficulty", "Easy");
+
+        Debug.Log($"[AIManager] 当前难度: {currentDifficulty}");
+
         // 初始化四个难度的AI
         InitializeAIs();
     }
@@ -61,23 +66,29 @@ public class AIManager : MonoBehaviour
         // Hard: 困难AI - 使用神经网络 + Minimax算法
         hardAI = new HardAI();
         
-        // Lunatic: 疯狂AI - 接入大语言模型
+        // Lunatic: 疯狂AI - 本地最强搜索；其 LLM 选步工具供 Easy/Normal 调用
         lunaticAI = new LunaticAI();
     }
     
     /// <summary>
-    /// 获取AI的最佳走法
-    /// 这是外部调用的主要接口
+    /// 同步获取最佳走法（非 Lunatic 或本地兜底用）。
+    /// Lunatic 的 LLM 版本请用 GetBestMoveAsync，避免阻塞主线程。
     /// </summary>
-    /// <returns>包含移动信息的结构体</returns>
     public AIMove GetBestMove()
     {
         IsThinking = true;
-        AIMove bestMove = new AIMove();
-        
+        AIMove bestMove = GetBestMoveLocal();
+        IsThinking = false;
+        return bestMove;
+    }
+
+    /// <summary>本地 AI 选择（Easy/Normal/Hard/Lunatic 本地搜索）。</summary>
+    private AIMove GetBestMoveLocal()
+    {
+        AIMove bestMove = AIMove.Empty;
+
         try
         {
-            // 根据当前难度选择对应的AI
             switch (currentDifficulty)
             {
                 case "Easy":
@@ -100,12 +111,74 @@ public class AIManager : MonoBehaviour
         catch (Exception e)
         {
             Debug.LogError($"AI计算出错: {e.Message}");
-            // 出错时回退到简单AI
             bestMove = easyAI.GetBestMove();
         }
-        
-        IsThinking = false;
+
         return bestMove;
+    }
+
+    /// <summary>
+    /// 异步获取最佳走法。
+    /// ★2026-11-28：四个难度（Easy/Normal/Hard/Lunatic）统一先走 LLM（思考模式，
+    ///   llm_config.json 的 thinkingEnabled 开关）；LLM 失败/超时/非法时回退到
+    ///   对应难度的本地 AI（Easy/Normal 浅层搜索，Hard/Lunatic 深度搜索）。
+    /// 回调在主线程（协程恢复后）执行。
+    /// </summary>
+    public void GetBestMoveAsync(Action<AIMove> onDone)
+    {
+        StartCoroutine(GetBestMoveCoroutine(onDone));
+    }
+
+    private IEnumerator GetBestMoveCoroutine(Action<AIMove> onDone)
+    {
+        IsThinking = true;
+        AIMove bestMove = AIMove.Empty;
+
+        // ★2026-11-28：Hard / Lunatic 也接入 LLM（思考模式），四个难度统一
+        //   LLM 优先 + 本地引擎兜底。LLM 挂了不影响可玩性（走本地搜索）。
+        bool useLLM = lunaticAI != null && lunaticAI.UseLLM;
+
+        if (useLLM)
+        {
+            bool llmDone = false;
+            yield return lunaticAI.GetBestMoveLLMCoroutine(m =>
+            {
+                bestMove = m;
+                llmDone = true;
+            });
+
+            if (llmDone && bestMove.IsValid)
+            {
+                IsThinking = false;
+                onDone?.Invoke(bestMove);
+                yield break;
+            }
+
+            Debug.LogWarning($"[AIManager] {currentDifficulty} 的 LLM 未返回有效走法，回退本地搜索");
+        }
+
+        // 本地搜索可能耗时 5~7 秒。放到线程池执行，避免阻塞 Unity 主线程，
+        // 否则搜索期间动画、UI 全部冻结，看起来像“AI 思考卡死”。
+        // 搜索只临时改写 ChessArray 的逻辑坐标，玩家输入由 选择象棋.isAIThinking 拦截。
+        Task<AIMove> searchTask = Task.Run(() => GetBestMoveLocal());
+        while (!searchTask.IsCompleted)
+            yield return null;
+
+        if (searchTask.IsFaulted)
+        {
+            Exception ex = searchTask.Exception != null
+                ? searchTask.Exception.GetBaseException()
+                : null;
+            Debug.LogError($"[AIManager] 本地搜索线程异常: {ex?.Message}");
+            bestMove = AIMove.Empty;
+        }
+        else
+        {
+            bestMove = searchTask.Result;
+        }
+
+        IsThinking = false;
+        onDone?.Invoke(bestMove);
     }
     
     /// <summary>

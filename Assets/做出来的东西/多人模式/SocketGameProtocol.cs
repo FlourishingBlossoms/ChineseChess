@@ -25,7 +25,7 @@ namespace SocketGameProtocol {
       byte[] descriptorData = global::System.Convert.FromBase64String(
           string.Concat(
             "ChhTb2NrZXRHYW1lUHJvdG9jb2wucHJvdG8SElNvY2tldEdhbWVQcm90b2Nv",
-            "bCKqAwoITWFpblBhY2sSNAoLcmVxdWVzdGNvZGUYASABKA4yHy5Tb2NrZXRH",
+            "bCL/BAoITWFpblBhY2sSNAoLcmVxdWVzdGNvZGUYASABKA4yHy5Tb2NrZXRH",
             "YW1lUHJvdG9jb2wuUmVxdWVzdENvZGUSMgoKYWN0aW9uY29kZRgCIAEoDjIe",
             "LlNvY2tldEdhbWVQcm90b2NvbC5BY3Rpb25Db2RlEjIKCnJldHVybmNvZGUY",
             "AyABKA4yHi5Tb2NrZXRHYW1lUHJvdG9jb2wuUmV0dXJuQ29kZRIwCglsb2dp",
@@ -34,35 +34,52 @@ namespace SocketGameProtocol {
             "EjYKDHJvb21saXN0cGFjaxgGIAEoCzIgLlNvY2tldEdhbWVQcm90b2NvbC5S",
             "b29tTGlzdFBhY2sSLgoIbW92ZXBhY2sYByABKAsyHC5Tb2NrZXRHYW1lUHJv",
             "dG9jb2wuTW92ZVBhY2sSNgoMZ2FtZW92ZXJwYWNrGAggASgLMiAuU29ja2V0",
-            "R2FtZVByb3RvY29sLkdhbWVPdmVyUGFjayI/CglMb2dpblBhY2sSEAoIVXNl",
-            "cm5hbWUYASABKAkSEAoIUGFzc3dvcmQYAiABKAkSDgoGVXNlcklkGAMgASgF",
-            "IrEBCghSb29tUGFjaxIPCgdyb29tX2lkGAEgASgFEhEKCXJvb21fbmFtZRgC",
-            "IAEoCRIPCgdob3N0X2lkGAMgASgFEhEKCWhvc3RfbmFtZRgEIAEoCRIQCghn",
-            "dWVzdF9pZBgFIAEoBRISCgpndWVzdF9uYW1lGAYgASgJEg4KBnN0YXR1cxgH",
-            "IAEoBRISCgpob3N0X3JlYWR5GAggASgIEhMKC2d1ZXN0X3JlYWR5GAkgASgI",
-            "IjsKDFJvb21MaXN0UGFjaxIrCgVyb29tcxgBIAMoCzIcLlNvY2tldEdhbWVQ",
-            "cm90b2NvbC5Sb29tUGFjayKCAQoITW92ZVBhY2sSDgoGZnJvbV94GAEgASgF",
-            "Eg4KBmZyb21feRgCIAEoBRIMCgR0b194GAMgASgFEgwKBHRvX3kYBCABKAUS",
-            "EAoIY2hlc3NfaWQYBSABKAUSEgoKY2FwdHVyZV9pZBgGIAEoBRIUCgxwbGF5",
-            "ZXJfY29sb3IYByABKAUiPwoMR2FtZU92ZXJQYWNrEg4KBndpbm5lchgBIAEo",
-            "BRIOCgZyZWFzb24YAiABKAUSDwoHbWVzc2FnZRgDIAEoCSo8CgtSZXF1ZXN0",
-            "Q29kZRIPCgtSZXF1ZXN0Tm9uZRAAEggKBFVzZXIQARIICgRSb29tEAISCAoE",
-            "R2FtZRADKq8BCgpBY3Rpb25Db2RlEg4KCkFjdGlvbk5vbmUQABIJCgVMb2dv",
-            "bhABEgkKBUxvZ2luEAISDgoKQ3JlYXRlUm9vbRADEgwKCEpvaW5Sb29tEAQS",
-            "DQoJUXVlcnlSb29tEAUSDQoJTGVhdmVSb29tEAYSCQoFUmVhZHkQBxINCglT",
-            "dGFydEdhbWUQCBIICgRNb3ZlEAkSDAoIR2FtZU92ZXIQChINCglTdXJyZW5k",
-            "ZXIQCyprCgpSZXR1cm5Db2RlEg4KClJldHVybk5vbmUQABILCgdTdWNjZXNz",
-            "EAESCAoERmFpbBACEgwKCE5vdEZvdW5kEAMSCAoERnVsbBAEEgwKCE5vdFJl",
-            "YWR5EAUSEAoMQWxyZWFkeUxvZ2luEAZiBnByb3RvMw=="));
+            "R2FtZVByb3RvY29sLkdhbWVPdmVyUGFjaxI0CgtleGJlZ2lucGFjaxgJIAEo",
+            "CzIfLlNvY2tldEdhbWVQcm90b2NvbC5FWEJlZ2luUGFjaxIyCgpleHN5bmNw",
+            "YWNrGAogASgLMh4uU29ja2V0R2FtZVByb3RvY29sLkVYU3luY1BhY2sSNgoM",
+            "ZXhhY3Rpb25wYWNrGAsgASgLMiAuU29ja2V0R2FtZVByb3RvY29sLkVYQWN0",
+            "aW9uUGFjaxIxCgpleHBlbmRwYWNrGAwgASgLMh0uU29ja2V0R2FtZVByb3Rv",
+            "Y29sLkVYRW5kUGFjayI/CglMb2dpblBhY2sSEAoIVXNlcm5hbWUYASABKAkS",
+            "EAoIUGFzc3dvcmQYAiABKAkSDgoGVXNlcklkGAMgASgFIuQBCghSb29tUGFj",
+            "axIPCgdyb29tX2lkGAEgASgFEhEKCXJvb21fbmFtZRgCIAEoCRIPCgdob3N0",
+            "X2lkGAMgASgFEhEKCWhvc3RfbmFtZRgEIAEoCRIQCghndWVzdF9pZBgFIAEo",
+            "BRISCgpndWVzdF9uYW1lGAYgASgJEg4KBnN0YXR1cxgHIAEoBRISCgpob3N0",
+            "X3JlYWR5GAggASgIEhMKC2d1ZXN0X3JlYWR5GAkgASgIEgwKBG1vZGUYCiAB",
+            "KAUSDwoHZmlsbF9haRgLIAEoCBISCgphbGxvd191bmRvGAwgASgIIjsKDFJv",
+            "b21MaXN0UGFjaxIrCgVyb29tcxgBIAMoCzIcLlNvY2tldEdhbWVQcm90b2Nv",
+            "bC5Sb29tUGFjayKCAQoITW92ZVBhY2sSDgoGZnJvbV94GAEgASgFEg4KBmZy",
+            "b21feRgCIAEoBRIMCgR0b194GAMgASgFEgwKBHRvX3kYBCABKAUSEAoIY2hl",
+            "c3NfaWQYBSABKAUSEgoKY2FwdHVyZV9pZBgGIAEoBRIUCgxwbGF5ZXJfY29s",
+            "b3IYByABKAUiPwoMR2FtZU92ZXJQYWNrEg4KBndpbm5lchgBIAEoBRIOCgZy",
+            "ZWFzb24YAiABKAUSDwoHbWVzc2FnZRgDIAEoCSI4CgtFWEJlZ2luUGFjaxIU",
+            "CgxzZXJ2ZXJfdGlja3MYASABKAMSEwoLc3RhcnRfdGlja3MYAiABKAMiQgoK",
+            "RVhTeW5jUGFjaxIZChFjbGllbnRfc2VuZF90aWNrcxgBIAEoAxIZChFzZXJ2",
+            "ZXJfcmVjdl90aWNrcxgCIAEoAyJuCgxFWEFjdGlvblBhY2sSCwoDc2VxGAEg",
+            "ASgFEgwKBHNpZGUYAiABKAUSDAoEdHlwZRgDIAEoBRIPCgdmcm9tX2lkGAQg",
+            "ASgFEgoKAnR4GAUgASgFEgoKAnR5GAYgASgFEgwKBGNhcmQYByABKAUiKwoJ",
+            "RVhFbmRQYWNrEg4KBndpbm5lchgBIAEoBRIOCgZyZWFzb24YAiABKAUqPAoL",
+            "UmVxdWVzdENvZGUSDwoLUmVxdWVzdE5vbmUQABIICgRVc2VyEAESCAoEUm9v",
+            "bRACEggKBEdhbWUQAyrhAQoKQWN0aW9uQ29kZRIOCgpBY3Rpb25Ob25lEAAS",
+            "CQoFTG9nb24QARIJCgVMb2dpbhACEg4KCkNyZWF0ZVJvb20QAxIMCghKb2lu",
+            "Um9vbRAEEg0KCVF1ZXJ5Um9vbRAFEg0KCUxlYXZlUm9vbRAGEgkKBVJlYWR5",
+            "EAcSDQoJU3RhcnRHYW1lEAgSCAoETW92ZRAJEgwKCEdhbWVPdmVyEAoSDQoJ",
+            "U3VycmVuZGVyEAsSCwoHRVhCZWdpbhAMEgoKBkVYU3luYxANEgwKCEVYQWN0",
+            "aW9uEA4SCQoFRVhFbmQQDyprCgpSZXR1cm5Db2RlEg4KClJldHVybk5vbmUQ",
+            "ABILCgdTdWNjZXNzEAESCAoERmFpbBACEgwKCE5vdEZvdW5kEAMSCAoERnVs",
+            "bBAEEgwKCE5vdFJlYWR5EAUSEAoMQWxyZWFkeUxvZ2luEAZiBnByb3RvMw=="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::SocketGameProtocol.RequestCode), typeof(global::SocketGameProtocol.ActionCode), typeof(global::SocketGameProtocol.ReturnCode), }, null, new pbr::GeneratedClrTypeInfo[] {
-            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.MainPack), global::SocketGameProtocol.MainPack.Parser, new[]{ "Requestcode", "Actioncode", "Returncode", "Loginpack", "Roompack", "Roomlistpack", "Movepack", "Gameoverpack" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.MainPack), global::SocketGameProtocol.MainPack.Parser, new[]{ "Requestcode", "Actioncode", "Returncode", "Loginpack", "Roompack", "Roomlistpack", "Movepack", "Gameoverpack", "Exbeginpack", "Exsyncpack", "Exactionpack", "Expendpack" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.LoginPack), global::SocketGameProtocol.LoginPack.Parser, new[]{ "Username", "Password", "UserId" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.RoomPack), global::SocketGameProtocol.RoomPack.Parser, new[]{ "RoomId", "RoomName", "HostId", "HostName", "GuestId", "GuestName", "Status", "HostReady", "GuestReady" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.RoomPack), global::SocketGameProtocol.RoomPack.Parser, new[]{ "RoomId", "RoomName", "HostId", "HostName", "GuestId", "GuestName", "Status", "HostReady", "GuestReady", "Mode", "FillAi", "AllowUndo" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.RoomListPack), global::SocketGameProtocol.RoomListPack.Parser, new[]{ "Rooms" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.MovePack), global::SocketGameProtocol.MovePack.Parser, new[]{ "FromX", "FromY", "ToX", "ToY", "ChessId", "CaptureId", "PlayerColor" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.GameOverPack), global::SocketGameProtocol.GameOverPack.Parser, new[]{ "Winner", "Reason", "Message" }, null, null, null, null)
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.GameOverPack), global::SocketGameProtocol.GameOverPack.Parser, new[]{ "Winner", "Reason", "Message" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.EXBeginPack), global::SocketGameProtocol.EXBeginPack.Parser, new[]{ "ServerTicks", "StartTicks" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.EXSyncPack), global::SocketGameProtocol.EXSyncPack.Parser, new[]{ "ClientSendTicks", "ServerRecvTicks" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.EXActionPack), global::SocketGameProtocol.EXActionPack.Parser, new[]{ "Seq", "Side", "Type", "FromId", "Tx", "Ty", "Card" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::SocketGameProtocol.EXEndPack), global::SocketGameProtocol.EXEndPack.Parser, new[]{ "Winner", "Reason" }, null, null, null, null)
           }));
     }
     #endregion
@@ -101,6 +118,22 @@ namespace SocketGameProtocol {
     /// ★新增：投降（预留接口，暂不实现）
     /// </summary>
     [pbr::OriginalName("Surrender")] Surrender = 11,
+    /// <summary>
+    /// ★EX联机：开局下发统一时钟（T0）
+    /// </summary>
+    [pbr::OriginalName("EXBegin")] Exbegin = 12,
+    /// <summary>
+    /// ★EX联机：时间同步探测（SNTP式，走现有TCP）
+    /// </summary>
+    [pbr::OriginalName("EXSync")] Exsync = 13,
+    /// <summary>
+    /// ★EX联机：实时动作（走子/部署），服务端定序广播
+    /// </summary>
+    [pbr::OriginalName("EXAction")] Exaction = 14,
+    /// <summary>
+    /// ★EX联机：对局结束（吃将/断线/材料结算）
+    /// </summary>
+    [pbr::OriginalName("EXEnd")] Exend = 15,
   }
 
   public enum ReturnCode {
@@ -152,6 +185,10 @@ namespace SocketGameProtocol {
       roomlistpack_ = other.roomlistpack_ != null ? other.roomlistpack_.Clone() : null;
       movepack_ = other.movepack_ != null ? other.movepack_.Clone() : null;
       gameoverpack_ = other.gameoverpack_ != null ? other.gameoverpack_.Clone() : null;
+      exbeginpack_ = other.exbeginpack_ != null ? other.exbeginpack_.Clone() : null;
+      exsyncpack_ = other.exsyncpack_ != null ? other.exsyncpack_.Clone() : null;
+      exactionpack_ = other.exactionpack_ != null ? other.exactionpack_.Clone() : null;
+      expendpack_ = other.expendpack_ != null ? other.expendpack_.Clone() : null;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -254,6 +291,62 @@ namespace SocketGameProtocol {
       }
     }
 
+    /// <summary>Field number for the "exbeginpack" field.</summary>
+    public const int ExbeginpackFieldNumber = 9;
+    private global::SocketGameProtocol.EXBeginPack exbeginpack_;
+    /// <summary>
+    /// ★EX联机
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public global::SocketGameProtocol.EXBeginPack Exbeginpack {
+      get { return exbeginpack_; }
+      set {
+        exbeginpack_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "exsyncpack" field.</summary>
+    public const int ExsyncpackFieldNumber = 10;
+    private global::SocketGameProtocol.EXSyncPack exsyncpack_;
+    /// <summary>
+    /// ★EX联机
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public global::SocketGameProtocol.EXSyncPack Exsyncpack {
+      get { return exsyncpack_; }
+      set {
+        exsyncpack_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "exactionpack" field.</summary>
+    public const int ExactionpackFieldNumber = 11;
+    private global::SocketGameProtocol.EXActionPack exactionpack_;
+    /// <summary>
+    /// ★EX联机
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public global::SocketGameProtocol.EXActionPack Exactionpack {
+      get { return exactionpack_; }
+      set {
+        exactionpack_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "expendpack" field.</summary>
+    public const int ExpendpackFieldNumber = 12;
+    private global::SocketGameProtocol.EXEndPack expendpack_;
+    /// <summary>
+    /// ★EX联机
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public global::SocketGameProtocol.EXEndPack Expendpack {
+      get { return expendpack_; }
+      set {
+        expendpack_ = value;
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     public override bool Equals(object other) {
       return Equals(other as MainPack);
@@ -275,6 +368,10 @@ namespace SocketGameProtocol {
       if (!object.Equals(Roomlistpack, other.Roomlistpack)) return false;
       if (!object.Equals(Movepack, other.Movepack)) return false;
       if (!object.Equals(Gameoverpack, other.Gameoverpack)) return false;
+      if (!object.Equals(Exbeginpack, other.Exbeginpack)) return false;
+      if (!object.Equals(Exsyncpack, other.Exsyncpack)) return false;
+      if (!object.Equals(Exactionpack, other.Exactionpack)) return false;
+      if (!object.Equals(Expendpack, other.Expendpack)) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -289,6 +386,10 @@ namespace SocketGameProtocol {
       if (roomlistpack_ != null) hash ^= Roomlistpack.GetHashCode();
       if (movepack_ != null) hash ^= Movepack.GetHashCode();
       if (gameoverpack_ != null) hash ^= Gameoverpack.GetHashCode();
+      if (exbeginpack_ != null) hash ^= Exbeginpack.GetHashCode();
+      if (exsyncpack_ != null) hash ^= Exsyncpack.GetHashCode();
+      if (exactionpack_ != null) hash ^= Exactionpack.GetHashCode();
+      if (expendpack_ != null) hash ^= Expendpack.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -334,6 +435,22 @@ namespace SocketGameProtocol {
         output.WriteRawTag(66);
         output.WriteMessage(Gameoverpack);
       }
+      if (exbeginpack_ != null) {
+        output.WriteRawTag(74);
+        output.WriteMessage(Exbeginpack);
+      }
+      if (exsyncpack_ != null) {
+        output.WriteRawTag(82);
+        output.WriteMessage(Exsyncpack);
+      }
+      if (exactionpack_ != null) {
+        output.WriteRawTag(90);
+        output.WriteMessage(Exactionpack);
+      }
+      if (expendpack_ != null) {
+        output.WriteRawTag(98);
+        output.WriteMessage(Expendpack);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -365,6 +482,18 @@ namespace SocketGameProtocol {
       }
       if (gameoverpack_ != null) {
         size += 1 + pb::CodedOutputStream.ComputeMessageSize(Gameoverpack);
+      }
+      if (exbeginpack_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Exbeginpack);
+      }
+      if (exsyncpack_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Exsyncpack);
+      }
+      if (exactionpack_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Exactionpack);
+      }
+      if (expendpack_ != null) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Expendpack);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -415,6 +544,30 @@ namespace SocketGameProtocol {
           Gameoverpack = new global::SocketGameProtocol.GameOverPack();
         }
         Gameoverpack.MergeFrom(other.Gameoverpack);
+      }
+      if (other.exbeginpack_ != null) {
+        if (exbeginpack_ == null) {
+          Exbeginpack = new global::SocketGameProtocol.EXBeginPack();
+        }
+        Exbeginpack.MergeFrom(other.Exbeginpack);
+      }
+      if (other.exsyncpack_ != null) {
+        if (exsyncpack_ == null) {
+          Exsyncpack = new global::SocketGameProtocol.EXSyncPack();
+        }
+        Exsyncpack.MergeFrom(other.Exsyncpack);
+      }
+      if (other.exactionpack_ != null) {
+        if (exactionpack_ == null) {
+          Exactionpack = new global::SocketGameProtocol.EXActionPack();
+        }
+        Exactionpack.MergeFrom(other.Exactionpack);
+      }
+      if (other.expendpack_ != null) {
+        if (expendpack_ == null) {
+          Expendpack = new global::SocketGameProtocol.EXEndPack();
+        }
+        Expendpack.MergeFrom(other.Expendpack);
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -472,6 +625,34 @@ namespace SocketGameProtocol {
               Gameoverpack = new global::SocketGameProtocol.GameOverPack();
             }
             input.ReadMessage(Gameoverpack);
+            break;
+          }
+          case 74: {
+            if (exbeginpack_ == null) {
+              Exbeginpack = new global::SocketGameProtocol.EXBeginPack();
+            }
+            input.ReadMessage(Exbeginpack);
+            break;
+          }
+          case 82: {
+            if (exsyncpack_ == null) {
+              Exsyncpack = new global::SocketGameProtocol.EXSyncPack();
+            }
+            input.ReadMessage(Exsyncpack);
+            break;
+          }
+          case 90: {
+            if (exactionpack_ == null) {
+              Exactionpack = new global::SocketGameProtocol.EXActionPack();
+            }
+            input.ReadMessage(Exactionpack);
+            break;
+          }
+          case 98: {
+            if (expendpack_ == null) {
+              Expendpack = new global::SocketGameProtocol.EXEndPack();
+            }
+            input.ReadMessage(Expendpack);
             break;
           }
         }
@@ -699,6 +880,9 @@ namespace SocketGameProtocol {
       status_ = other.status_;
       hostReady_ = other.hostReady_;
       guestReady_ = other.guestReady_;
+      mode_ = other.mode_;
+      fillAi_ = other.fillAi_;
+      allowUndo_ = other.allowUndo_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -806,6 +990,48 @@ namespace SocketGameProtocol {
       }
     }
 
+    /// <summary>Field number for the "mode" field.</summary>
+    public const int ModeFieldNumber = 10;
+    private int mode_;
+    /// <summary>
+    /// ★2026-11-30 房间配置：0=经典回合制, 1=EX实时对战
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Mode {
+      get { return mode_; }
+      set {
+        mode_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "fill_ai" field.</summary>
+    public const int FillAiFieldNumber = 11;
+    private bool fillAi_;
+    /// <summary>
+    /// ★2026-11-30 房间配置：是否填充人机（对手未加入时可用AI开局）
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public bool FillAi {
+      get { return fillAi_; }
+      set {
+        fillAi_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "allow_undo" field.</summary>
+    public const int AllowUndoFieldNumber = 12;
+    private bool allowUndo_;
+    /// <summary>
+    /// ★2026-11-30 房间配置：是否允许悔棋（经典模式用，EX无此概念）
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public bool AllowUndo {
+      get { return allowUndo_; }
+      set {
+        allowUndo_ = value;
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     public override bool Equals(object other) {
       return Equals(other as RoomPack);
@@ -828,6 +1054,9 @@ namespace SocketGameProtocol {
       if (Status != other.Status) return false;
       if (HostReady != other.HostReady) return false;
       if (GuestReady != other.GuestReady) return false;
+      if (Mode != other.Mode) return false;
+      if (FillAi != other.FillAi) return false;
+      if (AllowUndo != other.AllowUndo) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -843,6 +1072,9 @@ namespace SocketGameProtocol {
       if (Status != 0) hash ^= Status.GetHashCode();
       if (HostReady != false) hash ^= HostReady.GetHashCode();
       if (GuestReady != false) hash ^= GuestReady.GetHashCode();
+      if (Mode != 0) hash ^= Mode.GetHashCode();
+      if (FillAi != false) hash ^= FillAi.GetHashCode();
+      if (AllowUndo != false) hash ^= AllowUndo.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -892,6 +1124,18 @@ namespace SocketGameProtocol {
         output.WriteRawTag(72);
         output.WriteBool(GuestReady);
       }
+      if (Mode != 0) {
+        output.WriteRawTag(80);
+        output.WriteInt32(Mode);
+      }
+      if (FillAi != false) {
+        output.WriteRawTag(88);
+        output.WriteBool(FillAi);
+      }
+      if (AllowUndo != false) {
+        output.WriteRawTag(96);
+        output.WriteBool(AllowUndo);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -925,6 +1169,15 @@ namespace SocketGameProtocol {
         size += 1 + 1;
       }
       if (GuestReady != false) {
+        size += 1 + 1;
+      }
+      if (Mode != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Mode);
+      }
+      if (FillAi != false) {
+        size += 1 + 1;
+      }
+      if (AllowUndo != false) {
         size += 1 + 1;
       }
       if (_unknownFields != null) {
@@ -964,6 +1217,15 @@ namespace SocketGameProtocol {
       }
       if (other.GuestReady != false) {
         GuestReady = other.GuestReady;
+      }
+      if (other.Mode != 0) {
+        Mode = other.Mode;
+      }
+      if (other.FillAi != false) {
+        FillAi = other.FillAi;
+      }
+      if (other.AllowUndo != false) {
+        AllowUndo = other.AllowUndo;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -1010,6 +1272,18 @@ namespace SocketGameProtocol {
           }
           case 72: {
             GuestReady = input.ReadBool();
+            break;
+          }
+          case 80: {
+            Mode = input.ReadInt32();
+            break;
+          }
+          case 88: {
+            FillAi = input.ReadBool();
+            break;
+          }
+          case 96: {
+            AllowUndo = input.ReadBool();
             break;
           }
         }
@@ -1649,6 +1923,820 @@ namespace SocketGameProtocol {
           }
           case 26: {
             Message = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+
+  }
+
+  /// <summary>
+  /// EX 开局包：统一时钟（方案A的"对表"）
+  /// </summary>
+  public sealed partial class EXBeginPack : pb::IMessage<EXBeginPack> {
+    private static readonly pb::MessageParser<EXBeginPack> _parser = new pb::MessageParser<EXBeginPack>(() => new EXBeginPack());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pb::MessageParser<EXBeginPack> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::SocketGameProtocol.SocketGameProtocolReflection.Descriptor.MessageTypes[6]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXBeginPack() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXBeginPack(EXBeginPack other) : this() {
+      serverTicks_ = other.serverTicks_;
+      startTicks_ = other.startTicks_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXBeginPack Clone() {
+      return new EXBeginPack(this);
+    }
+
+    /// <summary>Field number for the "server_ticks" field.</summary>
+    public const int ServerTicksFieldNumber = 1;
+    private long serverTicks_;
+    /// <summary>
+    /// 服务器当前时间戳（DateTime.Now.Ticks）
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public long ServerTicks {
+      get { return serverTicks_; }
+      set {
+        serverTicks_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "start_ticks" field.</summary>
+    public const int StartTicksFieldNumber = 2;
+    private long startTicks_;
+    /// <summary>
+    /// T0 = server_ticks + 3秒倒计时，两边在 T0 同时解冻开局
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public long StartTicks {
+      get { return startTicks_; }
+      set {
+        startTicks_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override bool Equals(object other) {
+      return Equals(other as EXBeginPack);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public bool Equals(EXBeginPack other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ServerTicks != other.ServerTicks) return false;
+      if (StartTicks != other.StartTicks) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ServerTicks != 0L) hash ^= ServerTicks.GetHashCode();
+      if (StartTicks != 0L) hash ^= StartTicks.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void WriteTo(pb::CodedOutputStream output) {
+      if (ServerTicks != 0L) {
+        output.WriteRawTag(8);
+        output.WriteInt64(ServerTicks);
+      }
+      if (StartTicks != 0L) {
+        output.WriteRawTag(16);
+        output.WriteInt64(StartTicks);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int CalculateSize() {
+      int size = 0;
+      if (ServerTicks != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(ServerTicks);
+      }
+      if (StartTicks != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(StartTicks);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(EXBeginPack other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ServerTicks != 0L) {
+        ServerTicks = other.ServerTicks;
+      }
+      if (other.StartTicks != 0L) {
+        StartTicks = other.StartTicks;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(pb::CodedInputStream input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            ServerTicks = input.ReadInt64();
+            break;
+          }
+          case 16: {
+            StartTicks = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    }
+
+  }
+
+  /// <summary>
+  /// EX 时间同步探测（SNTP式）：客户端填 client_send_ticks 发出，
+  /// 服务端填 server_recv_ticks 原样回传；客户端用 t0/t1/t2/t3 算偏移与RTT
+  /// </summary>
+  public sealed partial class EXSyncPack : pb::IMessage<EXSyncPack> {
+    private static readonly pb::MessageParser<EXSyncPack> _parser = new pb::MessageParser<EXSyncPack>(() => new EXSyncPack());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pb::MessageParser<EXSyncPack> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::SocketGameProtocol.SocketGameProtocolReflection.Descriptor.MessageTypes[7]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXSyncPack() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXSyncPack(EXSyncPack other) : this() {
+      clientSendTicks_ = other.clientSendTicks_;
+      serverRecvTicks_ = other.serverRecvTicks_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXSyncPack Clone() {
+      return new EXSyncPack(this);
+    }
+
+    /// <summary>Field number for the "client_send_ticks" field.</summary>
+    public const int ClientSendTicksFieldNumber = 1;
+    private long clientSendTicks_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public long ClientSendTicks {
+      get { return clientSendTicks_; }
+      set {
+        clientSendTicks_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "server_recv_ticks" field.</summary>
+    public const int ServerRecvTicksFieldNumber = 2;
+    private long serverRecvTicks_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public long ServerRecvTicks {
+      get { return serverRecvTicks_; }
+      set {
+        serverRecvTicks_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override bool Equals(object other) {
+      return Equals(other as EXSyncPack);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public bool Equals(EXSyncPack other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ClientSendTicks != other.ClientSendTicks) return false;
+      if (ServerRecvTicks != other.ServerRecvTicks) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ClientSendTicks != 0L) hash ^= ClientSendTicks.GetHashCode();
+      if (ServerRecvTicks != 0L) hash ^= ServerRecvTicks.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void WriteTo(pb::CodedOutputStream output) {
+      if (ClientSendTicks != 0L) {
+        output.WriteRawTag(8);
+        output.WriteInt64(ClientSendTicks);
+      }
+      if (ServerRecvTicks != 0L) {
+        output.WriteRawTag(16);
+        output.WriteInt64(ServerRecvTicks);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int CalculateSize() {
+      int size = 0;
+      if (ClientSendTicks != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(ClientSendTicks);
+      }
+      if (ServerRecvTicks != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(ServerRecvTicks);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(EXSyncPack other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ClientSendTicks != 0L) {
+        ClientSendTicks = other.ClientSendTicks;
+      }
+      if (other.ServerRecvTicks != 0L) {
+        ServerRecvTicks = other.ServerRecvTicks;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(pb::CodedInputStream input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            ClientSendTicks = input.ReadInt64();
+            break;
+          }
+          case 16: {
+            ServerRecvTicks = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    }
+
+  }
+
+  /// <summary>
+  /// EX 实时动作包（服务端定序广播，含发起者自己）
+  /// </summary>
+  public sealed partial class EXActionPack : pb::IMessage<EXActionPack> {
+    private static readonly pb::MessageParser<EXActionPack> _parser = new pb::MessageParser<EXActionPack>(() => new EXActionPack());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pb::MessageParser<EXActionPack> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::SocketGameProtocol.SocketGameProtocolReflection.Descriptor.MessageTypes[8]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXActionPack() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXActionPack(EXActionPack other) : this() {
+      seq_ = other.seq_;
+      side_ = other.side_;
+      type_ = other.type_;
+      fromId_ = other.fromId_;
+      tx_ = other.tx_;
+      ty_ = other.ty_;
+      card_ = other.card_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXActionPack Clone() {
+      return new EXActionPack(this);
+    }
+
+    /// <summary>Field number for the "seq" field.</summary>
+    public const int SeqFieldNumber = 1;
+    private int seq_;
+    /// <summary>
+    /// 服务端单调递增序号，客户端按序执行
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Seq {
+      get { return seq_; }
+      set {
+        seq_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "side" field.</summary>
+    public const int SideFieldNumber = 2;
+    private int side_;
+    /// <summary>
+    /// 1=红,2=黑（动作归属方）
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Side {
+      get { return side_; }
+      set {
+        side_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "type" field.</summary>
+    public const int TypeFieldNumber = 3;
+    private int type_;
+    /// <summary>
+    /// 0=走子, 1=部署
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Type {
+      get { return type_; }
+      set {
+        type_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "from_id" field.</summary>
+    public const int FromIdFieldNumber = 4;
+    private int fromId_;
+    /// <summary>
+    /// 走子：棋子id；部署填-1
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int FromId {
+      get { return fromId_; }
+      set {
+        fromId_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "tx" field.</summary>
+    public const int TxFieldNumber = 5;
+    private int tx_;
+    /// <summary>
+    /// 目标列(逻辑坐标)
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Tx {
+      get { return tx_; }
+      set {
+        tx_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "ty" field.</summary>
+    public const int TyFieldNumber = 6;
+    private int ty_;
+    /// <summary>
+    /// 目标行
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Ty {
+      get { return ty_; }
+      set {
+        ty_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "card" field.</summary>
+    public const int CardFieldNumber = 7;
+    private int card_;
+    /// <summary>
+    /// 部署：卡槽序号；走子填-1
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Card {
+      get { return card_; }
+      set {
+        card_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override bool Equals(object other) {
+      return Equals(other as EXActionPack);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public bool Equals(EXActionPack other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Seq != other.Seq) return false;
+      if (Side != other.Side) return false;
+      if (Type != other.Type) return false;
+      if (FromId != other.FromId) return false;
+      if (Tx != other.Tx) return false;
+      if (Ty != other.Ty) return false;
+      if (Card != other.Card) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Seq != 0) hash ^= Seq.GetHashCode();
+      if (Side != 0) hash ^= Side.GetHashCode();
+      if (Type != 0) hash ^= Type.GetHashCode();
+      if (FromId != 0) hash ^= FromId.GetHashCode();
+      if (Tx != 0) hash ^= Tx.GetHashCode();
+      if (Ty != 0) hash ^= Ty.GetHashCode();
+      if (Card != 0) hash ^= Card.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void WriteTo(pb::CodedOutputStream output) {
+      if (Seq != 0) {
+        output.WriteRawTag(8);
+        output.WriteInt32(Seq);
+      }
+      if (Side != 0) {
+        output.WriteRawTag(16);
+        output.WriteInt32(Side);
+      }
+      if (Type != 0) {
+        output.WriteRawTag(24);
+        output.WriteInt32(Type);
+      }
+      if (FromId != 0) {
+        output.WriteRawTag(32);
+        output.WriteInt32(FromId);
+      }
+      if (Tx != 0) {
+        output.WriteRawTag(40);
+        output.WriteInt32(Tx);
+      }
+      if (Ty != 0) {
+        output.WriteRawTag(48);
+        output.WriteInt32(Ty);
+      }
+      if (Card != 0) {
+        output.WriteRawTag(56);
+        output.WriteInt32(Card);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int CalculateSize() {
+      int size = 0;
+      if (Seq != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Seq);
+      }
+      if (Side != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Side);
+      }
+      if (Type != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Type);
+      }
+      if (FromId != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(FromId);
+      }
+      if (Tx != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Tx);
+      }
+      if (Ty != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Ty);
+      }
+      if (Card != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Card);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(EXActionPack other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Seq != 0) {
+        Seq = other.Seq;
+      }
+      if (other.Side != 0) {
+        Side = other.Side;
+      }
+      if (other.Type != 0) {
+        Type = other.Type;
+      }
+      if (other.FromId != 0) {
+        FromId = other.FromId;
+      }
+      if (other.Tx != 0) {
+        Tx = other.Tx;
+      }
+      if (other.Ty != 0) {
+        Ty = other.Ty;
+      }
+      if (other.Card != 0) {
+        Card = other.Card;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(pb::CodedInputStream input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Seq = input.ReadInt32();
+            break;
+          }
+          case 16: {
+            Side = input.ReadInt32();
+            break;
+          }
+          case 24: {
+            Type = input.ReadInt32();
+            break;
+          }
+          case 32: {
+            FromId = input.ReadInt32();
+            break;
+          }
+          case 40: {
+            Tx = input.ReadInt32();
+            break;
+          }
+          case 48: {
+            Ty = input.ReadInt32();
+            break;
+          }
+          case 56: {
+            Card = input.ReadInt32();
+            break;
+          }
+        }
+      }
+    }
+
+  }
+
+  /// <summary>
+  /// EX 结束包
+  /// </summary>
+  public sealed partial class EXEndPack : pb::IMessage<EXEndPack> {
+    private static readonly pb::MessageParser<EXEndPack> _parser = new pb::MessageParser<EXEndPack>(() => new EXEndPack());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pb::MessageParser<EXEndPack> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::SocketGameProtocol.SocketGameProtocolReflection.Descriptor.MessageTypes[9]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXEndPack() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXEndPack(EXEndPack other) : this() {
+      winner_ = other.winner_;
+      reason_ = other.reason_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public EXEndPack Clone() {
+      return new EXEndPack(this);
+    }
+
+    /// <summary>Field number for the "winner" field.</summary>
+    public const int WinnerFieldNumber = 1;
+    private int winner_;
+    /// <summary>
+    /// 1=红胜,2=黑胜
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Winner {
+      get { return winner_; }
+      set {
+        winner_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "reason" field.</summary>
+    public const int ReasonFieldNumber = 2;
+    private int reason_;
+    /// <summary>
+    /// 0=吃将,1=对方断线,2=20分钟材料结算
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int Reason {
+      get { return reason_; }
+      set {
+        reason_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override bool Equals(object other) {
+      return Equals(other as EXEndPack);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public bool Equals(EXEndPack other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Winner != other.Winner) return false;
+      if (Reason != other.Reason) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Winner != 0) hash ^= Winner.GetHashCode();
+      if (Reason != 0) hash ^= Reason.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void WriteTo(pb::CodedOutputStream output) {
+      if (Winner != 0) {
+        output.WriteRawTag(8);
+        output.WriteInt32(Winner);
+      }
+      if (Reason != 0) {
+        output.WriteRawTag(16);
+        output.WriteInt32(Reason);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public int CalculateSize() {
+      int size = 0;
+      if (Winner != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Winner);
+      }
+      if (Reason != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Reason);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(EXEndPack other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Winner != 0) {
+        Winner = other.Winner;
+      }
+      if (other.Reason != 0) {
+        Reason = other.Reason;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    public void MergeFrom(pb::CodedInputStream input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+        switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Winner = input.ReadInt32();
+            break;
+          }
+          case 16: {
+            Reason = input.ReadInt32();
             break;
           }
         }

@@ -16,6 +16,7 @@ public class 死亡检查 : MonoBehaviour
     public Button 退出游戏;
 
     private 选择象棋 选择象棋脚本;
+    private RTGameController rtController;   // ★2026-11-21 EX 场景：主控制器是 RTGameController（替换选择象棋）
     private bool isPaused = false;
 
     // ★修复问题5：允许外部触发游戏结束界面（网络模式对手断线/投降时）
@@ -24,11 +25,13 @@ public class 死亡检查 : MonoBehaviour
 
     private void Start()
     {
-        黑幕.SetActive(false);
+        if (黑幕 != null) 黑幕.SetActive(false);
+
         选择象棋脚本 = FindObjectOfType<选择象棋>();
-        if (选择象棋脚本 == null)
+        rtController = FindObjectOfType<RTGameController>();
+        if (选择象棋脚本 == null && rtController == null)
         {
-            Debug.LogError("找不到对象: 选择象棋脚本");
+            Debug.LogError("找不到对局控制器: 选择象棋 / RTGameController 均不存在");
         }
 
         if (死了界面起点 != null)
@@ -46,9 +49,29 @@ public class 死亡检查 : MonoBehaviour
         if (退出游戏 != null) 退出游戏.onClick.AddListener(() => AudioManager.PlaySfx("click"));
     }
 
+    // ════════════════════════════════════════════════════════════════
+    //  ★2026-11-21 对局控制器适配：EX 场景用 RTGameController，经典场景用 选择象棋。
+    //  两者暴露相同的协作面（AllowMove / IsAIThinkingState / enabled）。
+    // ════════════════════════════════════════════════════════════════
+    private bool HasFlowController => 选择象棋脚本 != null || rtController != null;
+    private bool FlowIsAIThinking =>
+        rtController != null ? false
+        : (选择象棋脚本 != null && 选择象棋脚本.IsAIThinkingState);
+    private bool FlowAllowMove =>
+        rtController != null ? rtController.AllowMove
+        : (选择象棋脚本 != null && 选择象棋脚本.AllowMove);
+    private void SetFlowEnabled(bool on)
+    {
+        if (rtController != null) rtController.enabled = on;
+        else if (选择象棋脚本 != null) 选择象棋脚本.enabled = on;
+    }
+
     private void Update()
     {
-        if (选择象棋脚本 == null) return;
+        if (!HasFlowController) return;
+        // ★AI 本地搜索在线程池里会临时模拟吃将/改 Is_Dead；
+        //   搜索期间不能让结算 UI 读到临时状态并误弹胜负界面。
+        if (FlowIsAIThinking) return;
 
         // ================= 修改点1：改为遍历查找将/帅 =================
         // 不再依赖硬编码的ID(4和20)，而是通过棋子类型查找，更加安全
@@ -72,22 +95,22 @@ public class 死亡检查 : MonoBehaviour
             if (isPaused)
             {
                 isPaused = false;
-                //Time.timeScale = 1f; 
+                //Time.timeScale = 1f;
                 黑幕.SetActive(false);
-                选择象棋脚本.enabled = true;
+                SetFlowEnabled(true);
             }
             else if (!isRedDead && !isBlackDead)
             {
                 isPaused = true;
-                //Time.timeScale = 0f; 
+                //Time.timeScale = 0f;
                 黑幕.SetActive(true);
-                选择象棋脚本.enabled = false;
+                SetFlowEnabled(false);
             }
         }
 
         // ================= 修改点2：核心移动与显示逻辑 =================
         // 获取动画播放状态：如果 AllowMove 为 true，说明棋子正在飞过去，还没落地
-        bool isPlayingAnimation = 选择象棋脚本.AllowMove;
+        bool isPlayingAnimation = FlowAllowMove;
 
         // ★修复问题5：forceGameOver 也触发结算界面（网络模式对手断线/投降）
         bool shouldShowResult = isPaused ||
@@ -144,7 +167,7 @@ public class 死亡检查 : MonoBehaviour
         if (((isRedDead || isBlackDead) && !isPlayingAnimation) || (forceGameOver && !isPlayingAnimation))
         {
             黑幕.gameObject.SetActive(true);
-            选择象棋脚本.enabled = false;
+            SetFlowEnabled(false);
         }
     }
 

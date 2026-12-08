@@ -1,0 +1,9 @@
+{
+  "enabled": true,
+  "apiUrl": "https://api.deepseek.com/chat/completions",
+  "model": "deepseek-chat",
+  "apiKey": "在这里填你的 DeepSeek API Key（sk-...）",
+  "timeoutSeconds": 60,
+  "temperature": 0.3,
+  "thinkingEnabled": true
+}

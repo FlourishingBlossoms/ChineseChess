@@ -49,6 +49,9 @@ public class 游戏界面UI : MonoBehaviour
     public Slider 计时进度条;
     [Tooltip("显示剩余秒数（可选，不设也行）")]
     public TMP_Text 计时数字;
+
+    /// <summary>场景里是否配置了计时进度条（单人场景未挂 Slider 时为 false）</summary>
+    public bool HasTimerUI => 计时进度条 != null;
     // 进度条颜色：R 恒为 255，G 随剩余时间从 255 线性渐变到 0（满血黄→归零红），B=0。
     [Tooltip("进度条满血时的颜色（剩余时间充足）")]
     public Color 正常色 = new Color(1f, 1f, 0f, 1f);      // (255,255,0) 黄
@@ -92,6 +95,11 @@ public class 游戏界面UI : MonoBehaviour
             计时进度条.maxValue = 1f;
             计时进度条.wholeNumbers = false;
         }
+
+        // ★单人/AI/本地场景没有配置 Slider 时，运行时补一个计时条，
+        //   保证 30 秒限时在演示中可见（联机场景已有 Slider，不受影响）。
+        if (计时进度条 == null && gameModeStr != "Network")
+            CreateRuntimeTimerUI();
 
         if (gameModeStr == "Network")
         {
@@ -151,6 +159,93 @@ public class 游戏界面UI : MonoBehaviour
         if (计时数字 != null) 计时数字.gameObject.SetActive(false);
     }
 
+    /// <summary>
+    /// 运行时创建计时 Slider（单人/AI 场景没有在 Inspector 里配置时使用）。
+    /// 结构：运行时计时条(Slider) → Background(Image) + Fill Area → Fill(Image) + 计时数字(TMP)
+    /// </summary>
+    private void CreateRuntimeTimerUI()
+    {
+        Canvas canvas = GetComponentInParent<Canvas>();
+        if (canvas == null) canvas = FindObjectOfType<Canvas>();
+        if (canvas == null)
+        {
+            Debug.LogWarning("[游戏界面UI] 场景中没有 Canvas，无法创建运行时计时条。");
+            return;
+        }
+
+        GameObject root = new GameObject("运行时计时条", typeof(RectTransform), typeof(Slider));
+        root.transform.SetParent(canvas.transform, false);
+        RectTransform rt = root.GetComponent<RectTransform>();
+        rt.anchorMin = new Vector2(0.5f, 1f);
+        rt.anchorMax = new Vector2(0.5f, 1f);
+        rt.pivot = new Vector2(0.5f, 1f);
+        rt.anchoredPosition = new Vector2(0f, -40f);
+        rt.sizeDelta = new Vector2(620f, 26f);
+
+        GameObject bg = new GameObject("Background", typeof(RectTransform), typeof(Image));
+        bg.transform.SetParent(root.transform, false);
+        RectTransform bgRt = bg.GetComponent<RectTransform>();
+        bgRt.anchorMin = Vector2.zero;
+        bgRt.anchorMax = Vector2.one;
+        bgRt.offsetMin = Vector2.zero;
+        bgRt.offsetMax = Vector2.zero;
+        Image bgImg = bg.GetComponent<Image>();
+        bgImg.color = new Color(0f, 0f, 0f, 0.55f);
+        bgImg.raycastTarget = false;
+
+        GameObject fillArea = new GameObject("Fill Area", typeof(RectTransform));
+        fillArea.transform.SetParent(root.transform, false);
+        RectTransform faRt = fillArea.GetComponent<RectTransform>();
+        faRt.anchorMin = Vector2.zero;
+        faRt.anchorMax = Vector2.one;
+        faRt.offsetMin = new Vector2(3f, 3f);
+        faRt.offsetMax = new Vector2(-3f, -3f);
+
+        GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+        fill.transform.SetParent(fillArea.transform, false);
+        RectTransform fillRt = fill.GetComponent<RectTransform>();
+        fillRt.anchorMin = Vector2.zero;
+        fillRt.anchorMax = Vector2.one;
+        fillRt.offsetMin = Vector2.zero;
+        fillRt.offsetMax = Vector2.zero;
+        Image fillImg = fill.GetComponent<Image>();
+        fillImg.color = new Color(1f, 1f, 0f, 1f);
+        fillImg.raycastTarget = false;
+
+        Slider slider = root.GetComponent<Slider>();
+        slider.fillRect = fillRt;
+        slider.targetGraphic = fillImg;
+        slider.handleRect = null;
+        slider.direction = Slider.Direction.LeftToRight;
+        slider.minValue = 0f;
+        slider.maxValue = 1f;
+        slider.wholeNumbers = false;
+        slider.value = 1f;
+        slider.interactable = false;
+        slider.transition = Selectable.Transition.None;
+
+        GameObject textObj = new GameObject("计时数字", typeof(RectTransform), typeof(TextMeshProUGUI));
+        textObj.transform.SetParent(root.transform, false);
+        RectTransform txtRt = textObj.GetComponent<RectTransform>();
+        txtRt.anchorMin = Vector2.zero;
+        txtRt.anchorMax = Vector2.one;
+        txtRt.offsetMin = Vector2.zero;
+        txtRt.offsetMax = Vector2.zero;
+        TextMeshProUGUI tmp = textObj.GetComponent<TextMeshProUGUI>();
+        tmp.text = "30s";
+        tmp.fontSize = 20f;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.color = Color.white;
+        tmp.outlineWidth = 0.15f;
+        tmp.outlineColor = new Color32(0, 0, 0, 200);
+        tmp.raycastTarget = false;
+
+        计时进度条 = slider;
+        计时条FillImage = fillImg;
+        计时数字 = tmp;
+        Debug.Log("[游戏界面UI] 场景未配置计时 Slider，已动态创建运行时计时条。");
+    }
+
     // ════════════════════════════════════════════════════════════════
     //  Update() — 计时器进度条 + 对手状态更新
     // ════════════════════════════════════════════════════════════════
@@ -158,6 +253,19 @@ public class 游戏界面UI : MonoBehaviour
     {
         UpdateTimerUI();
         UpdateOpponentStatus();
+        UpdateUndoButtonState();
+    }
+
+    /// <summary>
+    /// AI 思考/走子动画期间禁用悔棋按钮，给玩家明确的视觉反馈。
+    /// 逻辑层 UndoMove() 也会再次拒绝，双重保险。
+    /// </summary>
+    private void UpdateUndoButtonState()
+    {
+        if (悔棋 == null) return;
+        选择象棋 chess = 选择象棋.Instance;
+        bool blocked = chess != null && (chess.IsAIThinkingState || chess.AllowMove);
+        悔棋.interactable = !blocked;
     }
 
     /// <summary>更新计时器进度条（Slider + Fill 颜色渐变）

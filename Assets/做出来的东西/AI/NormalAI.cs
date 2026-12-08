@@ -35,12 +35,11 @@ public class NormalAI
     // ==================== 搜索参数 ====================
     
     /// <summary>
-    /// 搜索深度：3层（看一步对手应对+自己再走一步）
-    /// ★加强：从2层提升到3层，AI能看到更远的局面
-    /// 2层=只看对手怎么应对自己这步
-    /// 3层=看对手应对后自己还有没有后续手段
+    /// 搜索深度：4 层（★2026-11-19 从 3 提到 4，提高普通模式整体强度）。
+    /// 4 层能看到“自己走 → 对手应 → 自己再走 → 对手再应”，
+    /// 比 3 层多一层战术验证；本地搜索已放到线程池，不会卡主线程。
     /// </summary>
-    private const int SEARCH_DEPTH = 3;
+    private const int SEARCH_DEPTH = 4;
     
     /// <summary>
     /// 无穷大值
@@ -171,25 +170,21 @@ public class NormalAI
     /// </summary>
     private float Minimax(int depth, float alpha, float beta, bool isMaximizing)
     {
-        // 到达搜索深度，返回评估值
+        // 到达搜索深度，进入静态搜索（只算吃子延伸，避免水平线送子）
         if (depth == 0)
         {
-            return EvaluateBoard(isMaximizing);
+            return QuiescenceSearch(alpha, beta, isMaximizing, 4);
         }
-        
+
         // 生成当前方的走法
         List<AIMove> moves = evaluator.GenerateAllLegalMoves(forBlack: isMaximizing);
-        
+
         // 没有合法走法
         if (moves.Count == 0)
         {
-            // 被将死
-            if (evaluator.IsInCheck(isMaximizing))
-            {
-                return isMaximizing ? -INFINITY + (SEARCH_DEPTH - depth) : INFINITY - (SEARCH_DEPTH - depth);
-            }
-            // 和棋
-            return 0f;
+            // ★2026-11-21 修复：中国象棋被将死"和"困毙都判负，走子方输；
+            //   旧代码困毙返回 0（和棋）。分数固定为黑方视角（根是黑方）。
+            return isMaximizing ? -(INFINITY - (SEARCH_DEPTH - depth)) : (INFINITY - (SEARCH_DEPTH - depth));
         }
         
         // 走法排序（提高剪枝效率）
@@ -239,6 +234,68 @@ public class NormalAI
         }
     }
     
+    /// <summary>
+    /// ★2026-11-21 新增：静态搜索（Quiescence Search，与 HardAI 同款、只延伸吃子）。
+    /// 旧版到达深度上限后直接返回静态评估，看不到对方的吃子回击（水平线效应），
+    /// 是普通难度"送子"的直接原因之一。
+    /// 注意：分数轴固定为黑方视角（与根节点一致），standPat 不按走子方翻转。
+    /// </summary>
+    private float QuiescenceSearch(float alpha, float beta, bool isMaximizing, int depth)
+    {
+        float standPat = EvaluateBoard(true);
+
+        if (depth == 0)
+            return standPat;
+
+        if (isMaximizing)
+        {
+            if (standPat >= beta) return beta;
+            if (standPat > alpha) alpha = standPat;
+        }
+        else
+        {
+            if (standPat <= alpha) return alpha;
+            if (standPat < beta) beta = standPat;
+        }
+
+        // 只延伸吃子走法
+        List<AIMove> moves = evaluator.GenerateAllLegalMoves(forBlack: isMaximizing);
+        List<AIMove> captureMoves = moves.FindAll(m => m.CaptureId >= 0);
+
+        if (captureMoves.Count == 0)
+            return standPat;
+
+        // 按被吃棋子价值排序（MVV）
+        captureMoves.Sort((a, b) =>
+        {
+            ChessManager.Chess ca = (a.CaptureId >= 0 && a.CaptureId < 32) ? ChessManager.ChessArray[a.CaptureId] : null;
+            ChessManager.Chess cb = (b.CaptureId >= 0 && b.CaptureId < 32) ? ChessManager.ChessArray[b.CaptureId] : null;
+            float va = ca != null ? GetPieceValue(ca.Type) : 0;
+            float vb = cb != null ? GetPieceValue(cb.Type) : 0;
+            return vb.CompareTo(va);
+        });
+
+        foreach (AIMove move in captureMoves)
+        {
+            SimulateMove(move, out float oldVecX, out float oldVecY, out bool wasDead);
+            float score = QuiescenceSearch(alpha, beta, !isMaximizing, depth - 1);
+            UndoMove(move, oldVecX, oldVecY, wasDead);
+
+            if (isMaximizing)
+            {
+                if (score >= beta) return beta;
+                if (score > alpha) alpha = score;
+            }
+            else
+            {
+                if (score <= alpha) return alpha;
+                if (score < beta) beta = score;
+            }
+        }
+
+        return isMaximizing ? alpha : beta;
+    }
+
     // ==================== 评估函数 ====================
     
     /// <summary>

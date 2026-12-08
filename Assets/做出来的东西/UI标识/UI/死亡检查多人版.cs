@@ -46,7 +46,8 @@ public class 死亡检查多人版 : MonoBehaviour
 
     private void Start()
     {
-        黑幕.SetActive(false);
+        if (黑幕 != null) 黑幕.SetActive(false);
+
         选择象棋脚本 = FindObjectOfType<选择象棋>();
         if (选择象棋脚本 == null)
         {
@@ -327,7 +328,8 @@ public class 死亡检查多人版 : MonoBehaviour
             Time.timeScale = 1f;
             PlayerPrefs.SetString("GameMode", "Network");
             PlayerPrefs.Save();
-            SceneLoader.LoadScene("ChessGame");
+            // ★修复：Build Settings 中不存在 ChessGame，联机对局场景名为「联机游戏界面」
+            SceneLoader.LoadScene("联机游戏界面");
         }
     }
     /// <summary>对手拒绝了再来一局（由 选择象棋.OnRematchResponse 调用）</summary>
