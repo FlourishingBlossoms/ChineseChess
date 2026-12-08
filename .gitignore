@@ -1,0 +1,10 @@
+[Bb]in/
+[Oo]bj/
+.vs/
+UserSettings/
+*.mdf
+*.ldf
+
+# 工具/临时文件
+.mimosa/
+.tmp_index
