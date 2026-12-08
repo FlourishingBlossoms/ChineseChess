@@ -11,6 +11,7 @@
 | --- | --- | --- |
 | [`client`](https://github.com/FlourishingBlossoms/ChineseChess/tree/client) | Unity 客户端 | 象棋客户端，含网络模块、UI 与资源（大文件使用 Git LFS） |
 | [`server`](https://github.com/FlourishingBlossoms/ChineseChess/tree/server) | C# 服务端 | Socket 服务器，Protobuf 协议，含房间、数据库等模块 |
+| [`build`](https://github.com/FlourishingBlossoms/ChineseChess/tree/build) | Windows 构建 | 打包好的客户端，解压即可运行，不用装 Unity |
 
 ## 获取代码
 
@@ -23,6 +24,11 @@ git clone -b server https://github.com/FlourishingBlossoms/ChineseChess.git
 ```
 
 > 客户端分支包含 LFS 大文件，克隆前请先安装并初始化 [Git LFS](https://git-lfs.com/)（`git lfs install`）。
+
+## 只想试玩？
+
+不用装 Unity：到 [`build`](https://github.com/FlourishingBlossoms/ChineseChess/tree/build) 分支
+点 **Code → Download ZIP**，解压后双击 `build/中国象棋.exe`。单机玩法不需要服务端。
 
 服务端的数据库配置、建表语句和启动方式见 server 分支的 `README.md`。
 
